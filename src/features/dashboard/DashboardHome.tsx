@@ -1,6 +1,6 @@
-
 import { useMemo, useState } from 'react';
-import type { Action, Goal, Project, Schedule } from '../lib/api';
+import { formatDateLabel } from '../../lib/format';
+import type { Action, Goal, Project, Schedule } from '../../types/domain';
 import './dashboard-home.css';
 
 interface DashboardHomeProps {
@@ -25,18 +25,6 @@ interface DashboardHomeProps {
   onRetrySchedules: () => void;
   onViewGoals: () => void;
   onViewProjects: () => void;
-}
-
-function formatDate(value?: string | null): string {
-  if (!value) return 'No target date';
-
-  const date = new Date(`${value.slice(0, 10)}T12:00:00`);
-
-  return date.toLocaleDateString(undefined, {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-  });
 }
 
 function formatSchedule(value: string): string {
@@ -143,7 +131,10 @@ export function DashboardHome({
         <div className="dh-welcome__content">
           <span className="dh-eyebrow">YOUR PERSONAL OVERVIEW</span>
 
-          <h2>{getGreeting()}{email ? `, ${email.split('@')[0]}` : ''}.</h2>
+          <h2>
+            {getGreeting()}
+            {email ? `, ${email.split('@')[0]}` : ''}.
+          </h2>
 
           <p>
             Keep your intentions visible and move one meaningful step forward.
@@ -227,9 +218,7 @@ export function DashboardHome({
 
               <p>
                 {nextActionGoal?.title ?? 'Goal'} ·{' '}
-                {nextAction.status === 'IN_PROGRESS'
-                  ? 'In progress'
-                  : 'To do'}
+                {nextAction.status === 'IN_PROGRESS' ? 'In progress' : 'To do'}
               </p>
 
               <button
@@ -343,9 +332,7 @@ export function DashboardHome({
             ) : filteredGoals.length === 0 ? (
               <div className="dh-empty">
                 <span className="dh-empty__icon">◎</span>
-                <strong>
-                  {search ? 'No matching goals' : 'No goals yet'}
-                </strong>
+                <strong>{search ? 'No matching goals' : 'No goals yet'}</strong>
                 <p>
                   {search
                     ? 'Try another search term.'
@@ -379,16 +366,14 @@ export function DashboardHome({
 
                       <span className="dh-row-main">
                         <strong>{goal.title}</strong>
-                        <small>
-                          {project?.name ?? 'Independent goal'}
-                        </small>
+                        <small>{project?.name ?? 'Independent goal'}</small>
                       </span>
 
                       <span className="dh-row-meta">
                         <span className="dh-status">
                           {getGoalStatus(goal.status)}
                         </span>
-                        <small>{formatDate(goal.targetDate)}</small>
+                        <small>{formatDateLabel(goal.targetDate)}</small>
                       </span>
 
                       <span className="dh-row-arrow">→</span>

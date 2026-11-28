@@ -137,52 +137,7 @@
   padding: 2rem 1.5rem;
 }
 
-/* Workspace manager is a separate top-level area, not part of a workspace dashboard. */
-.app-layout--workspace-manager .main-area {
-  margin-left: 0;
-}
-
-.app-layout--workspace-manager .page-content {
-  max-width: 1180px;
-  padding-top: clamp(34px, 5vh, 58px);
-}
-
-.app-layout--workspace-manager .page-heading {
-  align-items: flex-start;
-  margin-bottom: 30px;
-}
-
-.app-layout--workspace-manager .page-heading h1 {
-  font-size: clamp(30px, 3vw, 38px);
-}
-
-.app-layout--workspace-manager .menu-toggle {
-  display: none;
-}
-
-/* Workspace switcher inside an opened workspace dashboard */
-.workspace-switch {
-  width: 100%;
-  text-align: left;
-  cursor: pointer;
-  font: inherit;
-}
-
-.workspace-switch:hover {
-  border-color: #d7e2d8;
-  background: #f8faf7;
-}
-
-.workspace-switch:focus-visible {
-  outline: 3px solid rgba(87, 137, 108, 0.28);
-  outline-offset: 2px;
-}
-
 @media (max-width: 760px) {
-  .app-layout--workspace-manager .page-content {
-    padding-top: 28px;
-  }
-
   .workspace-manager__heading {
     align-items: stretch;
     flex-direction: column;

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import { api, type Action, type ActionStatus, type Goal, type Milestone, type Schedule } from '../lib/api';
+import { Button } from '../../components/ui/Button';
+import { api } from '../../lib/api';
+import type { Action, ActionStatus, Goal, Milestone, Schedule } from '../../types/domain';
 import './planning.css';
 
 type CalendarView = 'month' | 'week' | 'day';
@@ -35,12 +37,6 @@ function displayDate(value: string, options: Intl.DateTimeFormatOptions): string
 }
 function statusLabel(action: Action): string {
   return action.status === 'COMPLETED' ? 'Completed' : action.status === 'IN_PROGRESS' ? 'In progress' : 'To do';
-}
-
-function Button({ children, onClick, disabled, variant = 'secondary', ariaLabel }: {
-  children: React.ReactNode; onClick: () => void; disabled?: boolean; variant?: 'primary' | 'secondary' | 'quiet'; ariaLabel?: string;
-}) {
-  return <button type="button" aria-label={ariaLabel} className={`button button--${variant}`} onClick={onClick} disabled={disabled}>{children}</button>;
 }
 
 export function PlanningCalendar({
@@ -178,7 +174,9 @@ export function PlanningCalendar({
     <section className="panel calendar-panel">
       <div className="calendar-toolbar">
         <div className="calendar-toolbar__period"><h2>{periodLabel}</h2><div className="calendar-toolbar__nav">
-          <Button onClick={() => movePeriod(-1)} ariaLabel="Previous period">‹</Button><Button onClick={() => setSelectedDate(initialDate)}>Today</Button><Button onClick={() => movePeriod(1)} ariaLabel="Next period">›</Button>
+          <Button type="button" variant="secondary" onClick={() => movePeriod(-1)} aria-label="Previous period">‹</Button>
+          <Button type="button" variant="secondary" onClick={() => setSelectedDate(initialDate)}>Today</Button>
+          <Button type="button" variant="secondary" onClick={() => movePeriod(1)} aria-label="Next period">›</Button>
         </div></div>
         <div className="calendar-views" aria-label="Calendar view">{(['month', 'week', 'day'] as const).map((item) => <button type="button" className={view === item ? 'calendar-view--active' : ''} key={item} onClick={() => setView(item)}>{item[0].toUpperCase() + item.slice(1)}</button>)}</div>
       </div>
@@ -209,14 +207,14 @@ export function PlanningCalendar({
       {actionsLoadError && <div className="inline-error" role="alert">Actions unavailable. <button type="button" className="text-link" onClick={onRefreshActions}>Retry</button></div>}
       {actionsLoaded && !actionsLoadError && (unscheduled.length ? <ul>{unscheduled.map((action) => <li key={action.id}>
         <div><strong>{action.title}</strong><button type="button" className="calendar-goal-link" onClick={() => onOpenGoal(action.goalId)}>{goals.find((goal) => goal.id === action.goalId)?.title ?? 'Open Goal'}{action.milestoneId ? ` · ${milestonesByGoal[action.goalId]?.find((milestone) => milestone.id === action.milestoneId)?.title ?? 'Milestone'}` : ''} · {statusLabel(action)}</button></div>
-        <Button variant="quiet" onClick={() => beginCreate(action)}>Schedule</Button>
+        <Button type="button" variant="quiet" onClick={() => beginCreate(action)}>Schedule</Button>
       </li>)}</ul> : <p className="empty-line">Every open Action has a session in this date range.</p>)}
       {draft && <form className="calendar-schedule-form" onSubmit={(event) => void saveSchedule(event)}>
         <strong>{draft.schedule ? 'Move scheduled work' : 'Schedule an Action'}</strong>
         <small>{actions.find((action) => action.id === draft.actionId)?.title}</small>
         <label className="field"><span>Date</span><input type="date" value={draft.date} required onChange={(event) => setDraft({ ...draft, date: event.target.value })} /></label>
         <div className="calendar-schedule-form__times"><label className="field"><span>Start</span><input type="time" value={draft.start} required onChange={(event) => setDraft({ ...draft, start: event.target.value })} /></label><label className="field"><span>End</span><input type="time" value={draft.end} required onChange={(event) => setDraft({ ...draft, end: event.target.value })} /></label></div>
-        <div className="calendar-schedule-form__actions"><Button variant="quiet" onClick={() => setDraft(null)}>Cancel</Button><button className="button button--primary" disabled={saving}>{saving ? 'Saving…' : draft.schedule ? 'Save time' : 'Add to calendar'}</button></div>
+        <div className="calendar-schedule-form__actions"><Button type="button" variant="quiet" onClick={() => setDraft(null)}>Cancel</Button><button className="button button--primary" disabled={saving}>{saving ? 'Saving…' : draft.schedule ? 'Save time' : 'Add to calendar'}</button></div>
       </form>}
     </aside>
   </div>;

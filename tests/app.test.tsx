@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/app/App';
-import { PlanningCalendar } from '../src/planning/PlanningCalendar';
+import { PlanningCalendar } from '../src/features/planning/PlanningCalendar';
 
 afterEach(() => {
   cleanup();

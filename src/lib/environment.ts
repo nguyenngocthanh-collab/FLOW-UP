@@ -1,4 +1,4 @@
-import type { ImportMetaEnv } from '../shared/types/environment';
+import type { ImportMetaEnv } from '../types/environment';
 
 const env = import.meta.env as ImportMetaEnv;
 

@@ -1,3 +1,44 @@
+import type {
+  Action,
+  ActionStatus,
+  AIClarification,
+  AIFeasibility,
+  AIProposal,
+  DailyPlan,
+  Execution,
+  Goal,
+  GoalNode,
+  Measurement,
+  MeasurementRecord,
+  Milestone,
+  ProgressSummary,
+  Project,
+  Schedule,
+  UserContext,
+  Workspace,
+} from '../types/domain';
+
+export type {
+  Action,
+  ActionStatus,
+  AIClarification,
+  AIFeasibility,
+  AIProposal,
+  AIProposalItem,
+  DailyPlan,
+  Execution,
+  Goal,
+  GoalNode,
+  Measurement,
+  MeasurementRecord,
+  Milestone,
+  ProgressSummary,
+  Project,
+  Schedule,
+  UserContext,
+  Workspace,
+} from '../types/domain';
+
 const API_BASE_URL = (
   import.meta.env.DEV ? '' : (import.meta.env.VITE_API_BASE_URL ?? '')
 )
@@ -5,162 +46,6 @@ const API_BASE_URL = (
   .replace(/\/$/, '');
 const TOKEN_KEY = 'flow-up.access-token';
 const WORKSPACE_KEY = 'flow-up.active-workspace';
-
-export interface UserContext {
-  userId: string;
-  email: string | null;
-  isAuthenticated: true;
-}
-export interface Workspace {
-  id: string;
-  userId: string;
-  name: string;
-  createdAt: string;
-  updatedAt: string;
-}
-export interface Project {
-  id: string;
-  workspaceId: string;
-  name: string;
-  description: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-export interface Goal {
-  id: string;
-  workspaceId: string;
-  projectId: string | null;
-  parentGoalId: string | null;
-  title: string;
-  description: string | null;
-  targetDate: string | null;
-  status: string;
-  createdAt: string;
-  updatedAt: string;
-  archivedAt: string | null;
-}
-export interface GoalNode {
-  goal: Goal;
-  children: GoalNode[];
-}
-export interface Milestone {
-  id: string;
-  goalId: string;
-  title: string;
-  description: string | null;
-  targetDate: string | null;
-  status: 'PENDING' | 'COMPLETED';
-  createdAt: string;
-  updatedAt: string;
-  completedAt: string | null;
-}
-export type ActionStatus = 'TODO' | 'IN_PROGRESS' | 'COMPLETED';
-export interface Action {
-  id: string;
-  goalId: string;
-  milestoneId: string | null;
-  title: string;
-  description: string | null;
-  status: ActionStatus;
-  createdAt: string;
-  updatedAt: string;
-  completedAt: string | null;
-  archivedAt: string | null;
-}
-export interface Execution {
-  actionId: string;
-  actualStartedAt: string | null;
-  actualCompletedAt: string | null;
-  actualDurationMinutes: number | null;
-  executionNote: string | null;
-}
-export interface Measurement {
-  id: string; goalId: string; label: string; description: string | null;
-  valueType: 'NUMBER' | 'TEXT' | 'BOOLEAN'; unit: string | null;
-  targetValue: number | string | boolean | null; createdAt: string; updatedAt: string; archivedAt: string | null;
-}
-export interface MeasurementRecord {
-  id: string; measurementId: string; value: number | string | boolean;
-  recordedAt: string; createdAt: string; note: string | null;
-}
-export interface DailyPlan {
-  id: string;
-  userId: string;
-  date: string;
-  createdAt: string;
-  updatedAt: string;
-}
-export interface Schedule {
-  id: string;
-  actionId: string;
-  dailyPlanId: string | null;
-  startAt: string;
-  endAt: string;
-  createdAt: string;
-  updatedAt: string;
-}
-export interface ProgressSummary {
-  goalId: string;
-  goalProgress: {
-    goalId: string;
-    progressValue: number | null;
-    calculationStatus: string;
-    contributingSources: string[];
-    calculationContext: Record<string, unknown>;
-  };
-  measurementProgress: Array<{
-    measurementId: string;
-    currentValue: unknown;
-    targetValue: unknown;
-    progressValue: number | null;
-    calculationStatus: string;
-  }>;
-  actionCompletion: {
-    totalActions: number | null;
-    completedActions: number | null;
-    incompleteActions?: number | null;
-    completionValue: number | null;
-    calculationStatus: string;
-    calculationContext?: Record<string, unknown>;
-  } | null;
-  childGoalProgress: unknown[];
-  calculationStatus: string;
-}
-export interface AIClarification {
-  outcome: string;
-  successCriteria: string[];
-  knownFacts: string[];
-  assumptions: string[];
-  missingInformation: string[];
-  questions: { id: string; prompt: string; why: string; answerType: string; required: boolean; options: string[] }[];
-  provenance: 'NEEDS_CONFIRMATION';
-}
-export interface AIFeasibility {
-  assessment: 'FEASIBLE' | 'CONCERN' | 'INSUFFICIENT_INFORMATION';
-  summary: string;
-  concerns: string[];
-  alternatives: string[];
-  assumptions: string[];
-  missingInformation: string[];
-  provenance: 'AI_PROPOSED';
-}
-export interface AIProposalItem {
-  id: string;
-  type: 'GOAL' | 'MILESTONE' | 'ACTION' | 'MEASUREMENT';
-  title: string;
-  description: string;
-  targetDate: string | null;
-  parentItemId: string | null;
-  rationale: string;
-  valueType?: 'NUMBER' | 'TEXT' | 'BOOLEAN' | null;
-  unit?: string | null;
-  targetValue?: number | string | boolean | null;
-}
-export interface AIProposal {
-  id: string;
-  status: string;
-  proposalData: { summary: string; items: AIProposalItem[]; provenance: 'AI_PROPOSED'; applicationResults?: { operation: string; success: boolean; entityId?: string; errorCode?: string }[] };
-}
 
 export class ApiError extends Error {
   constructor(
@@ -200,7 +85,8 @@ async function request<T>(
   if (options.auth !== false && token)
     headers.Authorization = `Bearer ${token}`;
   const workspaceId = getStoredWorkspaceId();
-  if (options.auth !== false && workspaceId) headers['X-Workspace-Id'] = workspaceId;
+  if (options.auth !== false && workspaceId)
+    headers['X-Workspace-Id'] = workspaceId;
   let response: Response;
   try {
     response = await fetch(`${API_BASE_URL}${path}`, {
@@ -263,8 +149,10 @@ export const api = {
   logout: () => post<{ message: string }>('/api/auth/logout'),
   initializeWorkspace: () => post<Workspace>('/api/workspaces/initialize'),
   workspaces: () => get<Workspace[]>('/api/workspaces'),
-  createWorkspace: (name: string) => post<Workspace>('/api/workspaces', { name }),
-  deleteWorkspace: (id: string) => del<{ deleted: boolean }>(`/api/workspaces/${encodeURIComponent(id)}`),
+  createWorkspace: (name: string) =>
+    post<Workspace>('/api/workspaces', { name }),
+  deleteWorkspace: (id: string) =>
+    del<{ deleted: boolean }>(`/api/workspaces/${encodeURIComponent(id)}`),
   currentWorkspace: () => get<Workspace>('/api/workspaces/current'),
   workspaceOverview: () =>
     get<{
@@ -307,8 +195,14 @@ export const api = {
   }) => post<Milestone>('/api/milestones', body),
   completeMilestone: (id: string) =>
     post<Milestone>(`/api/milestones/${encodeURIComponent(id)}/complete`),
-  updateMilestone: (id: string, body: { title?: string; description?: string | null; targetDate?: string | null }) =>
-    patch<Milestone>(`/api/milestones/${encodeURIComponent(id)}`, body),
+  updateMilestone: (
+    id: string,
+    body: {
+      title?: string;
+      description?: string | null;
+      targetDate?: string | null;
+    },
+  ) => patch<Milestone>(`/api/milestones/${encodeURIComponent(id)}`, body),
   actions: (goalId: string) =>
     get<Action[]>(`/api/goals/${encodeURIComponent(goalId)}/actions`),
   createAction: (body: {
@@ -319,8 +213,10 @@ export const api = {
   }) => post<Action>('/api/actions', body),
   updateActionStatus: (id: string, status: ActionStatus) =>
     patch<Action>(`/api/actions/${encodeURIComponent(id)}/status`, { status }),
-  updateAction: (id: string, body: { title?: string; description?: string | null }) =>
-    patch<Action>(`/api/actions/${encodeURIComponent(id)}`, body),
+  updateAction: (
+    id: string,
+    body: { title?: string; description?: string | null },
+  ) => patch<Action>(`/api/actions/${encodeURIComponent(id)}`, body),
   recordExecution: (
     id: string,
     body: {
@@ -336,21 +232,59 @@ export const api = {
     get<ProgressSummary>(`/api/progress/goals/${encodeURIComponent(goalId)}`),
   measurements: (goalId: string) =>
     get<Measurement[]>(`/api/goals/${encodeURIComponent(goalId)}/measurements`),
-  createMeasurement: (body: { goalId: string; label: string; valueType: Measurement['valueType']; unit?: string | null; targetValue?: number | string | boolean | null }) =>
-    post<Measurement>('/api/measurements', body),
-  updateMeasurement: (id: string, body: { label?: string; unit?: string | null; targetValue?: number | string | boolean | null }) =>
-    patch<Measurement>(`/api/measurements/${encodeURIComponent(id)}`, body),
-  archiveMeasurement: (id: string) => del<Measurement>(`/api/measurements/${encodeURIComponent(id)}`),
-  measurementHistory: (id: string) => get<MeasurementRecord[]>(`/api/measurements/${encodeURIComponent(id)}/history`),
-  recordMeasurement: (id: string, body: { value: number | string | boolean; note?: string }) =>
-    post<MeasurementRecord>(`/api/measurements/${encodeURIComponent(id)}/records`, body),
-  understandGoal: (input: string) => post<AIClarification>('/api/ai/goal-understanding', { input }),
-  assessGoalFeasibility: (input: string) => post<AIFeasibility>('/api/ai/feasibility', { input }),
-  proposeGoalStructure: (input: string) => post<AIProposal>('/api/ai/goal-proposals', { input }),
-  getAIProposal: (id: string) => get<AIProposal>(`/api/ai/proposals/${encodeURIComponent(id)}`),
-  applyAIProposal: (id: string, selection: { selectedItemIds: string[]; editedData: unknown }) =>
-    post<{ proposalId: string; status: string; operations: { operation: string; success: boolean; entityId?: string; errorCode?: string }[] }>(`/api/ai/proposals/${encodeURIComponent(id)}/apply`, { selection }),
-  rejectAIProposal: (id: string) => post<AIProposal>(`/api/ai/proposals/${encodeURIComponent(id)}/reject`),
+  createMeasurement: (body: {
+    goalId: string;
+    label: string;
+    valueType: Measurement['valueType'];
+    unit?: string | null;
+    targetValue?: number | string | boolean | null;
+  }) => post<Measurement>('/api/measurements', body),
+  updateMeasurement: (
+    id: string,
+    body: {
+      label?: string;
+      unit?: string | null;
+      targetValue?: number | string | boolean | null;
+    },
+  ) => patch<Measurement>(`/api/measurements/${encodeURIComponent(id)}`, body),
+  archiveMeasurement: (id: string) =>
+    del<Measurement>(`/api/measurements/${encodeURIComponent(id)}`),
+  measurementHistory: (id: string) =>
+    get<MeasurementRecord[]>(
+      `/api/measurements/${encodeURIComponent(id)}/history`,
+    ),
+  recordMeasurement: (
+    id: string,
+    body: { value: number | string | boolean; note?: string },
+  ) =>
+    post<MeasurementRecord>(
+      `/api/measurements/${encodeURIComponent(id)}/records`,
+      body,
+    ),
+  understandGoal: (input: string) =>
+    post<AIClarification>('/api/ai/goal-understanding', { input }),
+  assessGoalFeasibility: (input: string) =>
+    post<AIFeasibility>('/api/ai/feasibility', { input }),
+  proposeGoalStructure: (input: string) =>
+    post<AIProposal>('/api/ai/goal-proposals', { input }),
+  getAIProposal: (id: string) =>
+    get<AIProposal>(`/api/ai/proposals/${encodeURIComponent(id)}`),
+  applyAIProposal: (
+    id: string,
+    selection: { selectedItemIds: string[]; editedData: unknown },
+  ) =>
+    post<{
+      proposalId: string;
+      status: string;
+      operations: {
+        operation: string;
+        success: boolean;
+        entityId?: string;
+        errorCode?: string;
+      }[];
+    }>(`/api/ai/proposals/${encodeURIComponent(id)}/apply`, { selection }),
+  rejectAIProposal: (id: string) =>
+    post<AIProposal>(`/api/ai/proposals/${encodeURIComponent(id)}/reject`),
   createDailyPlan: (date: string) =>
     post<DailyPlan>('/api/planning/daily-plans', { date }),
   dailyPlan: (date: string) =>
@@ -367,8 +301,10 @@ export const api = {
     endAt: string;
     dailyPlanId?: string | null;
   }) => post<Schedule>('/api/planning/schedules', body),
-  updateSchedule: (id: string, body: { startAt?: string; endAt?: string; dailyPlanId?: string | null }) =>
-    patch<Schedule>(`/api/planning/schedules/${encodeURIComponent(id)}`, body),
+  updateSchedule: (
+    id: string,
+    body: { startAt?: string; endAt?: string; dailyPlanId?: string | null },
+  ) => patch<Schedule>(`/api/planning/schedules/${encodeURIComponent(id)}`, body),
   deleteSchedule: (id: string) =>
     del<{ deleted: boolean }>(
       `/api/planning/schedules/${encodeURIComponent(id)}`,

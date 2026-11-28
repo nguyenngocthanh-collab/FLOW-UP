@@ -1,8 +1,9 @@
 import { useMemo, useState, type FormEvent, type ReactNode, type CSSProperties } from 'react';
+import { formatDateLabel } from '../../lib/format';
 import type {
   Action, ActionStatus, Goal, GoalNode, Measurement, MeasurementRecord,
   Milestone, ProgressSummary, Project,
-} from '../lib/api';
+} from '../../types/domain';
 import './goal-workspace.css';
 
 type GoalView = 'tree' | 'flow' | 'horizon' | 'list';
@@ -60,9 +61,7 @@ const todayISO = () => {
   const now = new Date();
   return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 };
-const dateLabel = (value?: string | null) => value
-  ? new Date(`${value.slice(0, 10)}T12:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
-  : 'Date not set';
+const dateLabel = (value?: string | null) => formatDateLabel(value, 'Date not set');
 const dayDistance = (value?: string | null) => {
   if (!value) return null;
   const d = new Date(`${value.slice(0, 10)}T12:00:00`).getTime();
@@ -82,13 +81,11 @@ function ActionStatusSelect({ action, onChange }: { action: Action; onChange: (s
 export function GoalWorkspace(props: GoalWorkspaceProps) {
   const [view, setView] = useState<GoalView>('tree');
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(flatten(props.hierarchy).map(g => g.id)));
-  const [showAllDone, setShowAllDone] = useState(false);
   const goals = props.goals.filter(g => !g.archivedAt);
   const selected = props.selectedGoal && goals.some(g => g.id === props.selectedGoal?.id) ? props.selectedGoal : null;
   const actions = props.workspaceActions.filter(a => !a.archivedAt && goals.some(g => g.id === a.goalId));
   const moving = actions.filter(a => a.status === 'IN_PROGRESS');
   const next = actions.filter(a => a.status === 'TODO');
-  const done = actions.filter(a => a.status === 'COMPLETED');
   const focus = (selected && countActions(selected.id, actions).find(a => a.status === 'IN_PROGRESS'))
     ?? (selected && countActions(selected.id, actions).find(a => a.status === 'TODO'))
     ?? moving[0] ?? next[0];

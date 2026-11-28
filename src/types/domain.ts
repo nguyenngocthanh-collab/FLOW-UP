@@ -1,0 +1,200 @@
+export interface UserContext {
+  userId: string;
+  email: string | null;
+  isAuthenticated: true;
+}
+
+export interface Workspace {
+  id: string;
+  userId: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Project {
+  id: string;
+  workspaceId: string;
+  name: string;
+  description: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Goal {
+  id: string;
+  workspaceId: string;
+  projectId: string | null;
+  parentGoalId: string | null;
+  title: string;
+  description: string | null;
+  targetDate: string | null;
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+  archivedAt: string | null;
+}
+
+export interface GoalNode {
+  goal: Goal;
+  children: GoalNode[];
+}
+
+export interface Milestone {
+  id: string;
+  goalId: string;
+  title: string;
+  description: string | null;
+  targetDate: string | null;
+  status: 'PENDING' | 'COMPLETED';
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+}
+
+export type ActionStatus = 'TODO' | 'IN_PROGRESS' | 'COMPLETED';
+
+export interface Action {
+  id: string;
+  goalId: string;
+  milestoneId: string | null;
+  title: string;
+  description: string | null;
+  status: ActionStatus;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+  archivedAt: string | null;
+}
+
+export interface Execution {
+  actionId: string;
+  actualStartedAt: string | null;
+  actualCompletedAt: string | null;
+  actualDurationMinutes: number | null;
+  executionNote: string | null;
+}
+
+export interface Measurement {
+  id: string;
+  goalId: string;
+  label: string;
+  description: string | null;
+  valueType: 'NUMBER' | 'TEXT' | 'BOOLEAN';
+  unit: string | null;
+  targetValue: number | string | boolean | null;
+  createdAt: string;
+  updatedAt: string;
+  archivedAt: string | null;
+}
+
+export interface MeasurementRecord {
+  id: string;
+  measurementId: string;
+  value: number | string | boolean;
+  recordedAt: string;
+  createdAt: string;
+  note: string | null;
+}
+
+export interface DailyPlan {
+  id: string;
+  userId: string;
+  date: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Schedule {
+  id: string;
+  actionId: string;
+  dailyPlanId: string | null;
+  startAt: string;
+  endAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProgressSummary {
+  goalId: string;
+  goalProgress: {
+    goalId: string;
+    progressValue: number | null;
+    calculationStatus: string;
+    contributingSources: string[];
+    calculationContext: Record<string, unknown>;
+  };
+  measurementProgress: Array<{
+    measurementId: string;
+    currentValue: unknown;
+    targetValue: unknown;
+    progressValue: number | null;
+    calculationStatus: string;
+  }>;
+  actionCompletion: {
+    totalActions: number | null;
+    completedActions: number | null;
+    incompleteActions?: number | null;
+    completionValue: number | null;
+    calculationStatus: string;
+    calculationContext?: Record<string, unknown>;
+  } | null;
+  childGoalProgress: unknown[];
+  calculationStatus: string;
+}
+
+export interface AIClarification {
+  outcome: string;
+  successCriteria: string[];
+  knownFacts: string[];
+  assumptions: string[];
+  missingInformation: string[];
+  questions: {
+    id: string;
+    prompt: string;
+    why: string;
+    answerType: string;
+    required: boolean;
+    options: string[];
+  }[];
+  provenance: 'NEEDS_CONFIRMATION';
+}
+
+export interface AIFeasibility {
+  assessment: 'FEASIBLE' | 'CONCERN' | 'INSUFFICIENT_INFORMATION';
+  summary: string;
+  concerns: string[];
+  alternatives: string[];
+  assumptions: string[];
+  missingInformation: string[];
+  provenance: 'AI_PROPOSED';
+}
+
+export interface AIProposalItem {
+  id: string;
+  type: 'GOAL' | 'MILESTONE' | 'ACTION' | 'MEASUREMENT';
+  title: string;
+  description: string;
+  targetDate: string | null;
+  parentItemId: string | null;
+  rationale: string;
+  valueType?: 'NUMBER' | 'TEXT' | 'BOOLEAN' | null;
+  unit?: string | null;
+  targetValue?: number | string | boolean | null;
+}
+
+export interface AIProposal {
+  id: string;
+  status: string;
+  proposalData: {
+    summary: string;
+    items: AIProposalItem[];
+    provenance: 'AI_PROPOSED';
+    applicationResults?: {
+      operation: string;
+      success: boolean;
+      entityId?: string;
+      errorCode?: string;
+    }[];
+  };
+}
