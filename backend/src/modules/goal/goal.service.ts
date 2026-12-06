@@ -4,9 +4,7 @@ import type {
   AuthenticatedUserContext,
   CreateGoalInput,
   Goal,
-  GoalHierarchyNode,
   GoalResult,
-  GoalScope,
   GoalService,
   ListGoalsFilter,
   UpdateGoalInput
@@ -31,9 +29,9 @@ function isTrustedUser(
 ): user is AuthenticatedUserContext {
   return Boolean(
     user &&
-    user.isAuthenticated === true &&
-    typeof user.userId === "string" &&
-    user.userId.trim().length > 0
+      user.isAuthenticated === true &&
+      typeof user.userId === "string" &&
+      user.userId.trim().length > 0
   );
 }
 
@@ -46,49 +44,11 @@ function normalizeError<T>(error: unknown): GoalResult<T> {
   return failure("GOAL_PERSISTENCE_ERROR");
 }
 
-function buildHierarchy(goals: Goal[]): GoalResult<GoalHierarchyNode[]> {
-  const byId = new Map<string, GoalHierarchyNode>();
-  for (const goal of goals) {
-    if (byId.has(goal.id)) return failure("GOAL_INVALID_HIERARCHY");
-    byId.set(goal.id, { goal, children: [] });
-  }
-
-  const roots: GoalHierarchyNode[] = [];
-  for (const goal of goals) {
-    const node = byId.get(goal.id)!;
-    if (goal.parentGoalId === null) {
-      roots.push(node);
-      continue;
-    }
-
-    const parent = byId.get(goal.parentGoalId);
-    if (!parent) return failure("GOAL_INVALID_HIERARCHY");
-    parent.children.push(node);
-  }
-
-  const visiting = new Set<string>();
-  const visited = new Set<string>();
-
-  function visit(node: GoalHierarchyNode): boolean {
-    if (visiting.has(node.goal.id)) return false;
-    if (visited.has(node.goal.id)) return true;
-    visiting.add(node.goal.id);
-    for (const child of node.children) {
-      if (!visit(child)) return false;
-    }
-    visiting.delete(node.goal.id);
-    visited.add(node.goal.id);
-    return true;
-  }
-
-  for (const root of roots) {
-    if (!visit(root)) return failure("GOAL_INVALID_HIERARCHY");
-  }
-  if (visited.size !== goals.length) {
-    return failure("GOAL_INVALID_HIERARCHY");
-  }
-
-  return success(roots);
+function cleanOptional(value: string | null | undefined): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  const trimmed = value.trim();
+  return trimmed ? trimmed : null;
 }
 
 export function createGoalService(
@@ -98,10 +58,11 @@ export function createGoalService(
   async function resolveWorkspace(user: AuthenticatedUserContext) {
     if (!isTrustedUser(user)) return failure<string>("GOAL_UNAUTHENTICATED");
     try {
-      const workspaceId = await workspaceAccess.getCurrentWorkspaceId(user.userId, user.workspaceId);
-      return workspaceId
-        ? success(workspaceId)
-        : failure<string>("GOAL_ACCESS_DENIED");
+      const workspaceId = await workspaceAccess.getCurrentWorkspaceId(
+        user.userId,
+        user.workspaceId
+      );
+      return workspaceId ? success(workspaceId) : failure<string>("GOAL_ACCESS_DENIED");
     } catch {
       return failure<string>("GOAL_PERSISTENCE_ERROR");
     }
@@ -111,9 +72,7 @@ export function createGoalService(
     user: AuthenticatedUserContext,
     goalId: string
   ): Promise<GoalResult<{ goal: Goal; workspaceId: string }>> {
-    if (!isTrustedUser(user)) {
-      return failure("GOAL_UNAUTHENTICATED");
-    }
+    if (!isTrustedUser(user)) return failure("GOAL_UNAUTHENTICATED");
     if (!goalId?.trim()) return failure("GOAL_NOT_FOUND");
 
     try {
@@ -131,36 +90,6 @@ export function createGoalService(
     }
   }
 
-  async function validateParent(
-    workspaceId: string,
-    parentGoalId: string,
-    childProjectId: string | null
-  ): Promise<GoalResult<Goal>> {
-    try {
-      const parent = await repository.findGoalById(parentGoalId);
-      if (!parent) return failure("GOAL_PARENT_NOT_FOUND");
-      if (parent.workspaceId !== workspaceId) {
-        return failure("GOAL_OWNERSHIP_MISMATCH");
-      }
-      if (parent.archivedAt !== null) return failure("GOAL_PARENT_INVALID");
-      if (parent.projectId !== childProjectId) {
-        return failure("GOAL_INVALID_PLACEMENT");
-      }
-      return success(parent);
-    } catch (error) {
-      return normalizeError(error);
-    }
-  }
-
-  async function wouldCreateCycle(
-    parentGoalId: string,
-    childGoalId: string
-  ): Promise<boolean> {
-    if (parentGoalId === childGoalId) return true;
-    const descendants = await repository.findDescendantIds(childGoalId);
-    return descendants.includes(parentGoalId);
-  }
-
   return {
     async createGoal(user, input: CreateGoalInput) {
       if (!isTrustedUser(user)) return failure("GOAL_UNAUTHENTICATED");
@@ -174,38 +103,18 @@ export function createGoalService(
       const workspaceId = workspaceResult.data;
 
       try {
-        const projectId = input.projectId ?? null;
-        if (projectId) {
-          const allowed = await workspaceAccess.validateProjectInWorkspace(
-            user.userId, workspaceId, projectId
-          );
-          if (!allowed) return failure("GOAL_INVALID_PLACEMENT");
-        }
-
-        const parentGoalId = input.parentGoalId ?? null;
-        if (parentGoalId) {
-          const parentResult = await validateParent(
-            workspaceId, parentGoalId, projectId
-          );
-          if (!parentResult.success) return parentResult;
-        }
-
         const goal = await repository.createGoal(workspaceId, {
           title: input.title.trim(),
-          description:
-            input.description === undefined || input.description === null
-              ? null
-              : input.description.trim() || null,
-          targetDate: input.targetDate ?? null,
-          projectId,
-          parentGoalId
+          description: cleanOptional(input.description) ?? null,
+          category: cleanOptional(input.category) ?? null,
+          successCriteria: cleanOptional(input.successCriteria) ?? null,
+          targetDate: cleanOptional(input.targetDate) ?? null,
+          status: input.status ?? "ACTIVE",
+          priorityTier: input.priorityTier ?? "TIER_1",
+          timeAllocationWeight: input.timeAllocationWeight ?? null
         });
 
-        if (
-          goal.workspaceId !== workspaceId ||
-          goal.projectId !== projectId ||
-          goal.parentGoalId !== parentGoalId
-        ) {
+        if (goal.workspaceId !== workspaceId) {
           return failure("GOAL_PERSISTENCE_ERROR");
         }
         return success(goal);
@@ -224,13 +133,6 @@ export function createGoalService(
       if (!workspaceResult.success) return workspaceResult;
 
       try {
-        if (filter.projectId) {
-          const allowed = await workspaceAccess.validateProjectInWorkspace(
-            user.userId, workspaceResult.data, filter.projectId
-          );
-          if (!allowed) return failure("GOAL_INVALID_PLACEMENT");
-        }
-
         const goals = await repository.listGoalsByWorkspaceId(
           workspaceResult.data,
           filter
@@ -252,21 +154,32 @@ export function createGoalService(
 
       const safeInput: UpdateGoalInput = {};
       if (input.title !== undefined) safeInput.title = input.title.trim();
-      if (input.description !== undefined) {
-        safeInput.description =
-          input.description === null ? null : input.description.trim() || null;
+      if (input.description !== undefined) safeInput.description = cleanOptional(input.description);
+      if (input.category !== undefined) safeInput.category = cleanOptional(input.category);
+      if (input.successCriteria !== undefined) {
+        safeInput.successCriteria = cleanOptional(input.successCriteria);
       }
-      if (input.targetDate !== undefined) safeInput.targetDate = input.targetDate;
+      if (input.targetDate !== undefined) safeInput.targetDate = cleanOptional(input.targetDate);
+      if (input.status !== undefined) {
+        safeInput.status = input.status;
+        if (input.status === "ARCHIVED" && !owned.data.goal.archivedAt) {
+          safeInput.archivedAt = new Date().toISOString();
+        } else if (input.status !== "ARCHIVED" && owned.data.goal.archivedAt) {
+          safeInput.archivedAt = null;
+        }
+      }
+      if (input.priorityTier !== undefined) safeInput.priorityTier = input.priorityTier;
+      if (input.timeAllocationWeight !== undefined) {
+        safeInput.timeAllocationWeight = input.timeAllocationWeight;
+      }
 
       try {
         const updated = await repository.updateGoal(goalId, safeInput);
         if (
           updated.id !== owned.data.goal.id ||
-          updated.workspaceId !== owned.data.goal.workspaceId ||
-          updated.projectId !== owned.data.goal.projectId ||
-          updated.parentGoalId !== owned.data.goal.parentGoalId
+          updated.workspaceId !== owned.data.goal.workspaceId
         ) {
-          return failure("GOAL_INVALID_HIERARCHY");
+          return failure("GOAL_PERSISTENCE_ERROR");
         }
         return success(updated);
       } catch (error) {
@@ -274,78 +187,26 @@ export function createGoalService(
       }
     },
 
-    async addChildGoal(user, parentGoalId, input) {
-      const parentResult = await resolveOwnedGoal(user, parentGoalId);
-      if (!parentResult.success) return parentResult;
-      return this.createGoal(user, {
-        ...input,
-        projectId: parentResult.data.goal.projectId,
-        parentGoalId
-      });
-    },
-
-    async getGoalHierarchy(user, scope: GoalScope = {}) {
-      const workspaceResult = await resolveWorkspace(user);
-      if (!workspaceResult.success) return workspaceResult;
-
+    async archiveGoal(user, goalId) {
+      const owned = await resolveOwnedGoal(user, goalId);
+      if (!owned.success) return owned;
       try {
-        if (scope.projectId) {
-          const allowed = await workspaceAccess.validateProjectInWorkspace(
-            user.userId, workspaceResult.data, scope.projectId
-          );
-          if (!allowed) return failure("GOAL_INVALID_PLACEMENT");
-        }
-
-        if (scope.rootGoalId) {
-          const rootResult = await resolveOwnedGoal(user, scope.rootGoalId);
-          if (!rootResult.success) return rootResult;
-        }
-
-        const goals = await repository.listGoalsByWorkspaceId(
-          workspaceResult.data,
-          {
-            projectId: scope.projectId,
-            includeArchived: scope.includeArchived
-          }
-        );
-
-        const scopedGoals = scope.rootGoalId
-          ? goals.filter((goal) => goal.id === scope.rootGoalId ||
-              goal.parentGoalId === scope.rootGoalId ||
-              goals.some((candidate) =>
-                candidate.id === goal.parentGoalId &&
-                candidate.parentGoalId === scope.rootGoalId
-              ))
-          : goals;
-
-        return buildHierarchy(scopedGoals);
+        const updated = await repository.updateGoal(goalId, {
+          status: "ARCHIVED",
+          archivedAt: new Date().toISOString()
+        });
+        return success(updated);
       } catch (error) {
         return normalizeError(error);
       }
     },
 
-    async validateParentChild(user, parentGoalId, childGoalId) {
-      const parentResult = await resolveOwnedGoal(user, parentGoalId);
-      if (!parentResult.success) return parentResult;
-      const childResult = await resolveOwnedGoal(user, childGoalId);
-      if (!childResult.success) return childResult;
-
-      const parent = parentResult.data.goal;
-      const child = childResult.data.goal;
-
-      if (parent.id === child.id) return failure("GOAL_CIRCULAR_REFERENCE");
-      if (parent.workspaceId !== child.workspaceId) {
-        return failure("GOAL_OWNERSHIP_MISMATCH");
-      }
-      if (parent.projectId !== child.projectId) {
-        return failure("GOAL_INVALID_PLACEMENT");
-      }
-
+    async deleteGoal(user, goalId) {
+      const owned = await resolveOwnedGoal(user, goalId);
+      if (!owned.success) return owned;
       try {
-        if (await wouldCreateCycle(parent.id, child.id)) {
-          return failure("GOAL_CIRCULAR_REFERENCE");
-        }
-        return success(true);
+        const deleted = await repository.deleteGoal(goalId);
+        return success(deleted);
       } catch (error) {
         return normalizeError(error);
       }

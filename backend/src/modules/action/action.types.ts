@@ -1,12 +1,19 @@
-export type ActionStatus = "TODO" | "IN_PROGRESS" | "COMPLETED";
+export type ActionStatus = "TODO" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED";
+export type ActionPriority = "LOW" | "MEDIUM" | "HIGH" | "URGENT";
 
 export interface Action {
   id: string;
-  goalId: string;
-  milestoneId: string | null;
+  workspaceId: string;
+  projectId: string | null;
+  goalId: string | null;
   title: string;
   description: string | null;
   status: ActionStatus;
+  priority: ActionPriority;
+  dueDate: string | null;
+  scheduledDate: string | null;
+  estimatedDurationMinutes: number | null;
+  recurrenceRule: string | null;
   createdAt: string;
   updatedAt: string;
   completedAt: string | null;
@@ -22,15 +29,37 @@ export interface ActionExecutionData {
 }
 
 export interface CreateActionInput {
-  goalId: string;
-  milestoneId?: string | null;
+  projectId?: string | null;
+  goalId?: string | null;
   title: string;
   description?: string | null;
+  status?: ActionStatus;
+  priority?: ActionPriority;
+  dueDate?: string | null;
+  scheduledDate?: string | null;
+  estimatedDurationMinutes?: number | null;
+  recurrenceRule?: string | null;
 }
 
 export interface UpdateActionInput {
+  projectId?: string | null;
+  goalId?: string | null;
   title?: string;
   description?: string | null;
+  priority?: ActionPriority;
+  dueDate?: string | null;
+  scheduledDate?: string | null;
+  estimatedDurationMinutes?: number | null;
+  recurrenceRule?: string | null;
+  archivedAt?: string | null;
+}
+
+export interface ListActionsFilter {
+  projectId?: string | null;
+  goalId?: string | null;
+  standalone?: boolean;
+  status?: ActionStatus;
+  includeArchived?: boolean;
 }
 
 export interface RecordExecutionInput {
@@ -55,8 +84,8 @@ export type ActionErrorCode =
   | "ACTION_DELETE_NOT_ALLOWED"
   | "ACTION_GOAL_NOT_FOUND"
   | "ACTION_GOAL_ACCESS_DENIED"
-  | "ACTION_MILESTONE_NOT_FOUND"
-  | "ACTION_MILESTONE_ACCESS_DENIED"
+  | "ACTION_PROJECT_NOT_FOUND"
+  | "ACTION_PROJECT_ACCESS_DENIED"
   | "ACTION_INVALID_ASSOCIATION"
   | "ACTION_INVALID_EXECUTION_DATA"
   | "ACTION_INVALID_TIME_RANGE"

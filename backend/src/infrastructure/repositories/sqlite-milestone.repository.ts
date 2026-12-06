@@ -9,9 +9,12 @@ import type { MilestoneRepository } from "../../modules/milestone/milestone.repo
 
 interface MilestoneRow {
   id: string;
-  goal_id: string;
+  workspace_id: string;
+  goal_id: string | null;
+  project_id: string | null;
   title: string;
   description: string | null;
+  completion_criteria: string | null;
   target_date: string | null;
   status: MilestoneStatus;
   created_at: string;
@@ -22,9 +25,12 @@ interface MilestoneRow {
 function mapMilestone(row: MilestoneRow): Milestone {
   return {
     id: row.id,
+    workspaceId: row.workspace_id,
     goalId: row.goal_id,
+    projectId: row.project_id,
     title: row.title,
     description: row.description,
+    completionCriteria: row.completion_criteria ?? null,
     targetDate: row.target_date,
     status: row.status,
     createdAt: row.created_at,
@@ -32,6 +38,8 @@ function mapMilestone(row: MilestoneRow): Milestone {
     completedAt: row.completed_at
   };
 }
+
+const COLUMNS = `id, workspace_id, goal_id, project_id, title, description, completion_criteria, target_date, status, created_at, updated_at, completed_at`;
 
 export class SqliteMilestoneRepository implements MilestoneRepository {
   private readonly connection: DatabaseConnection;
@@ -41,28 +49,38 @@ export class SqliteMilestoneRepository implements MilestoneRepository {
   }
 
   async createMilestone(input: {
-    goalId: string;
+    workspaceId: string;
+    goalId: string | null;
+    projectId: string | null;
     title: string;
     description: string | null;
+    completionCriteria: string | null;
     targetDate: string | null;
   }): Promise<Milestone> {
     const id = randomUUID();
     const now = new Date().toISOString();
     const status: MilestoneStatus = "PENDING";
     const description = input.description?.trim() ? input.description.trim() : null;
+    const completionCriteria = input.completionCriteria?.trim()
+      ? input.completionCriteria.trim()
+      : null;
     const targetDate = input.targetDate?.trim() ? input.targetDate.trim() : null;
 
     const stmt = this.connection.db.prepare(
       `INSERT INTO milestones (
-        id, goal_id, title, description, target_date, status, created_at, updated_at, completed_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`
+        id, workspace_id, goal_id, project_id, title, description,
+        completion_criteria, target_date, status, created_at, updated_at, completed_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`
     );
 
     stmt.run(
       id,
+      input.workspaceId,
       input.goalId,
+      input.projectId,
       input.title.trim(),
       description,
+      completionCriteria,
       targetDate,
       status,
       now,
@@ -71,9 +89,12 @@ export class SqliteMilestoneRepository implements MilestoneRepository {
 
     return {
       id,
+      workspaceId: input.workspaceId,
       goalId: input.goalId,
+      projectId: input.projectId,
       title: input.title.trim(),
       description,
+      completionCriteria,
       targetDate,
       status,
       createdAt: now,
@@ -84,19 +105,33 @@ export class SqliteMilestoneRepository implements MilestoneRepository {
 
   async findMilestoneById(milestoneId: string): Promise<Milestone | null> {
     const stmt = this.connection.db.prepare(
-      `SELECT id, goal_id, title, description, target_date, status, created_at, updated_at, completed_at
-       FROM milestones WHERE id = ?`
+      `SELECT ${COLUMNS} FROM milestones WHERE id = ?`
     );
     const row = stmt.get(milestoneId) as MilestoneRow | undefined;
     return row ? mapMilestone(row) : null;
   }
 
+  async listMilestonesByWorkspace(workspaceId: string): Promise<Milestone[]> {
+    const stmt = this.connection.db.prepare(
+      `SELECT ${COLUMNS} FROM milestones WHERE workspace_id = ? ORDER BY created_at ASC`
+    );
+    const rows = stmt.all(workspaceId) as unknown as MilestoneRow[];
+    return rows.map(mapMilestone);
+  }
+
   async listMilestonesByGoal(goalId: string): Promise<Milestone[]> {
     const stmt = this.connection.db.prepare(
-      `SELECT id, goal_id, title, description, target_date, status, created_at, updated_at, completed_at
-       FROM milestones WHERE goal_id = ? ORDER BY created_at ASC`
+      `SELECT ${COLUMNS} FROM milestones WHERE goal_id = ? ORDER BY created_at ASC`
     );
     const rows = stmt.all(goalId) as unknown as MilestoneRow[];
+    return rows.map(mapMilestone);
+  }
+
+  async listMilestonesByProject(projectId: string): Promise<Milestone[]> {
+    const stmt = this.connection.db.prepare(
+      `SELECT ${COLUMNS} FROM milestones WHERE project_id = ? ORDER BY created_at ASC`
+    );
+    const rows = stmt.all(projectId) as unknown as MilestoneRow[];
     return rows.map(mapMilestone);
   }
 
@@ -117,24 +152,46 @@ export class SqliteMilestoneRepository implements MilestoneRepository {
           ? null
           : input.description.trim()
         : existing.description;
+    const completionCriteria =
+      input.completionCriteria !== undefined
+        ? input.completionCriteria === null || input.completionCriteria.trim() === ""
+          ? null
+          : input.completionCriteria.trim()
+        : existing.completionCriteria;
     const targetDate =
       input.targetDate !== undefined
         ? input.targetDate === null || input.targetDate.trim() === ""
           ? null
           : input.targetDate.trim()
         : existing.targetDate;
+    const goalId = input.goalId !== undefined ? input.goalId : existing.goalId;
+    const projectId = input.projectId !== undefined ? input.projectId : existing.projectId;
 
     const stmt = this.connection.db.prepare(
-      `UPDATE milestones SET title = ?, description = ?, target_date = ?, updated_at = ?
+      `UPDATE milestones
+       SET title = ?, description = ?, completion_criteria = ?, target_date = ?,
+           goal_id = ?, project_id = ?, updated_at = ?
        WHERE id = ?`
     );
-    stmt.run(title, description, targetDate, now, milestoneId);
+    stmt.run(
+      title,
+      description,
+      completionCriteria,
+      targetDate,
+      goalId,
+      projectId,
+      now,
+      milestoneId
+    );
 
     return {
       id: existing.id,
-      goalId: existing.goalId,
+      workspaceId: existing.workspaceId,
+      goalId,
+      projectId,
       title,
       description,
+      completionCriteria,
       targetDate,
       status: existing.status,
       createdAt: existing.createdAt,
@@ -159,15 +216,38 @@ export class SqliteMilestoneRepository implements MilestoneRepository {
     stmt.run(completedAt, completedAt, milestoneId);
 
     return {
-      id: existing.id,
-      goalId: existing.goalId,
-      title: existing.title,
-      description: existing.description,
-      targetDate: existing.targetDate,
+      ...existing,
       status: "COMPLETED",
-      createdAt: existing.createdAt,
       updatedAt: completedAt,
       completedAt
     };
+  }
+
+  async reopenMilestone(milestoneId: string): Promise<Milestone> {
+    const existing = await this.findMilestoneById(milestoneId);
+    if (!existing) {
+      throw new Error(`Milestone not found: ${milestoneId}`);
+    }
+
+    const now = new Date().toISOString();
+    const stmt = this.connection.db.prepare(
+      `UPDATE milestones SET status = 'PENDING', completed_at = NULL, updated_at = ?
+       WHERE id = ?`
+    );
+    stmt.run(now, milestoneId);
+
+    return {
+      ...existing,
+      status: "PENDING",
+      updatedAt: now,
+      completedAt: null
+    };
+  }
+
+  async deleteMilestone(milestoneId: string): Promise<boolean> {
+    const result = this.connection.db
+      .prepare("DELETE FROM milestones WHERE id = ?")
+      .run(milestoneId);
+    return Number(result.changes) > 0;
   }
 }

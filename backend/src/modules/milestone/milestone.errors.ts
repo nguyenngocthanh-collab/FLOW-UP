@@ -1,23 +1,23 @@
-import type {
-  MilestoneErrorCode
-} from "./milestone.types";
+import type { MilestoneErrorCode } from "./milestone.types";
 
 const ERROR_MESSAGES: Record<MilestoneErrorCode, string> = {
-  MILESTONE_NOT_FOUND: "Không tìm thấy Milestone.",
-  MILESTONE_ACCESS_DENIED: "Bạn không có quyền truy cập Milestone này.",
-  MILESTONE_UNAUTHENTICATED: "Bạn cần đăng nhập để tiếp tục.",
-  MILESTONE_INVALID_TITLE: "Tiêu đề Milestone không hợp lệ.",
-  MILESTONE_INVALID_INPUT: "Dữ liệu Milestone không hợp lệ.",
-  MILESTONE_GOAL_NOT_FOUND: "Không tìm thấy Goal sở hữu Milestone.",
-  MILESTONE_GOAL_ACCESS_DENIED: "Bạn không có quyền truy cập Goal này.",
-  MILESTONE_GOAL_INVALID: "Goal không hợp lệ để tạo Milestone.",
-  MILESTONE_ACTION_NOT_FOUND: "Không tìm thấy Action liên quan.",
-  MILESTONE_ACTION_RELATION_INVALID: "Quan hệ Milestone–Action không hợp lệ.",
-  MILESTONE_ALREADY_COMPLETED: "Milestone đã được hoàn thành.",
-  MILESTONE_COMPLETION_NOT_ALLOWED: "Không được phép hoàn thành Milestone.",
-  MILESTONE_UPDATE_NOT_ALLOWED: "Không được phép cập nhật Milestone.",
-  MILESTONE_PERSISTENCE_ERROR: "Không thể lưu hoặc truy xuất Milestone.",
-  MILESTONE_UNKNOWN_ERROR: "Đã xảy ra lỗi không xác định."
+  MILESTONE_NOT_FOUND: "Milestone not found.",
+  MILESTONE_ACCESS_DENIED: "You do not have access to this Milestone.",
+  MILESTONE_UNAUTHENTICATED: "Authentication is required.",
+  MILESTONE_INVALID_TITLE: "Milestone title is required and must be 160 characters or fewer.",
+  MILESTONE_INVALID_INPUT: "Milestone input is invalid.",
+  MILESTONE_GOAL_NOT_FOUND: "Parent Goal not found.",
+  MILESTONE_GOAL_ACCESS_DENIED: "You do not have access to this Goal.",
+  MILESTONE_GOAL_INVALID: "Goal is not valid for Milestone.",
+  MILESTONE_PROJECT_NOT_FOUND: "Parent Project not found.",
+  MILESTONE_PROJECT_ACCESS_DENIED: "You do not have access to this Project.",
+  MILESTONE_INVALID_PARENT: "A Milestone must belong to exactly one Goal or one Project.",
+  MILESTONE_ALREADY_COMPLETED: "Milestone is already completed.",
+  MILESTONE_NOT_COMPLETED: "Milestone is not completed.",
+  MILESTONE_COMPLETION_NOT_ALLOWED: "Cannot complete this Milestone.",
+  MILESTONE_UPDATE_NOT_ALLOWED: "Cannot update this Milestone.",
+  MILESTONE_PERSISTENCE_ERROR: "Could not save or load Milestone.",
+  MILESTONE_UNKNOWN_ERROR: "An unexpected error occurred."
 };
 
 export function createMilestoneError(code: MilestoneErrorCode) {

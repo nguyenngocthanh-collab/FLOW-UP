@@ -1,24 +1,24 @@
 import type {
-  CreateMilestoneInput,
+  AuthenticatedUserContext,
   Milestone,
   UpdateMilestoneInput
 } from "./milestone.types";
 
-/**
- * D01 boundary. A production adapter must enforce the Goal foreign key
- * and persist completion timestamps consistently.
- */
 export interface MilestoneRepository {
   createMilestone(input: {
-    goalId: string;
+    workspaceId: string;
+    goalId: string | null;
+    projectId: string | null;
     title: string;
     description: string | null;
+    completionCriteria: string | null;
     targetDate: string | null;
   }): Promise<Milestone>;
 
   findMilestoneById(milestoneId: string): Promise<Milestone | null>;
-
+  listMilestonesByWorkspace(workspaceId: string): Promise<Milestone[]>;
   listMilestonesByGoal(goalId: string): Promise<Milestone[]>;
+  listMilestonesByProject(projectId: string): Promise<Milestone[]>;
 
   updateMilestone(
     milestoneId: string,
@@ -29,18 +29,31 @@ export interface MilestoneRepository {
     milestoneId: string,
     completedAt: string
   ): Promise<Milestone>;
+
+  reopenMilestone(milestoneId: string): Promise<Milestone>;
+
+  deleteMilestone(milestoneId: string): Promise<boolean>;
 }
 
 /**
- * B03 boundary. Use B03's GoalService.getGoal() to resolve the Goal
- * through the authenticated user context. Do not query B03 tables directly.
+ * B02/B03 parent access adapter for Milestones.
  */
-export interface MilestoneGoalAccess {
+export interface MilestoneParentAccess {
+  getCurrentWorkspaceId(user: AuthenticatedUserContext): Promise<string | null>;
+
   getGoalForUser(
-    user: { userId: string; email: string | null; isAuthenticated: true },
+    user: AuthenticatedUserContext,
     goalId: string
   ): Promise<
-    | { success: true; data: { id: string; status?: string; archivedAt?: string | null } }
+    | { success: true; data: { id: string; workspaceId: string; status?: string; archivedAt?: string | null } }
+    | { success: false; error: { code: string; message: string } }
+  >;
+
+  getProjectForUser(
+    user: AuthenticatedUserContext,
+    projectId: string
+  ): Promise<
+    | { success: true; data: { id: string; workspaceId: string; status?: string; archivedAt?: string | null } }
     | { success: false; error: { code: string; message: string } }
   >;
 }

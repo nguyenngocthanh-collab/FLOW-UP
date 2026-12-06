@@ -34,8 +34,7 @@ export function ProjectsView({
               <strong>{project.name}</strong>
               <small>{project.description || 'No description yet'}</small>
               <span className="project-card__footer">
-                {goals.filter((goal) => goal.projectId === project.id).length}{' '}
-                Goals <b>·</b> Open project <b>→</b>
+                {project.goalId ? `Goal: ${goals.find((goal) => goal.id === project.goalId)?.title ?? 'Associated'}` : 'Independent project'} <b>·</b> Open project <b>→</b>
               </span>
             </span>
           </button>

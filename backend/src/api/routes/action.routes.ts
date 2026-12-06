@@ -3,6 +3,7 @@ import { getStatusCodeForError, sendError, sendSuccess } from "../http.ts";
 import type {
   ActionStatus,
   CreateActionInput,
+  ListActionsFilter,
   RecordExecutionInput,
   UpdateActionInput
 } from "../../modules/action/action.types.ts";
@@ -41,46 +42,45 @@ export function registerActionRoutes(router: Router): void {
   );
 
   router.get(
+    "/api/projects/:projectId/actions",
+    async (ctx) => {
+      const result = await ctx.container.actionService.listActionsByProject(
+        ctx.user!,
+        ctx.params.projectId
+      );
+      if (!result.success) {
+        const status = getStatusCodeForError(result.error.code);
+        sendError(ctx.res, status, result.error.code, result.error.message, ctx.corsOrigin);
+        return;
+      }
+      sendSuccess(ctx.res, result.data, 200, ctx.corsOrigin);
+    },
+    { requiresAuth: true }
+  );
+
+  router.get(
     "/api/actions",
     async (ctx) => {
-      const milestoneId = ctx.query.get("milestoneId");
+      const projectId = ctx.query.get("projectId");
       const goalId = ctx.query.get("goalId");
+      const standalone = ctx.query.get("standalone");
+      const statusParam = ctx.query.get("status");
+      const includeArchived = ctx.query.get("includeArchived");
 
-      if (milestoneId) {
-        const result = await ctx.container.actionService.listActionsByMilestone(
-          ctx.user!,
-          milestoneId
-        );
-        if (!result.success) {
-          const status = getStatusCodeForError(result.error.code);
-          sendError(ctx.res, status, result.error.code, result.error.message, ctx.corsOrigin);
-          return;
-        }
-        sendSuccess(ctx.res, result.data, 200, ctx.corsOrigin);
+      const filter: ListActionsFilter = {};
+      if (projectId !== null) filter.projectId = projectId === "null" ? null : projectId;
+      if (goalId !== null) filter.goalId = goalId === "null" ? null : goalId;
+      if (standalone === "true") filter.standalone = true;
+      if (statusParam) filter.status = statusParam as ActionStatus;
+      if (includeArchived === "true") filter.includeArchived = true;
+
+      const result = await ctx.container.actionService.listActions(ctx.user!, filter);
+      if (!result.success) {
+        const status = getStatusCodeForError(result.error.code);
+        sendError(ctx.res, status, result.error.code, result.error.message, ctx.corsOrigin);
         return;
       }
-
-      if (goalId) {
-        const result = await ctx.container.actionService.listActionsByGoal(
-          ctx.user!,
-          goalId
-        );
-        if (!result.success) {
-          const status = getStatusCodeForError(result.error.code);
-          sendError(ctx.res, status, result.error.code, result.error.message, ctx.corsOrigin);
-          return;
-        }
-        sendSuccess(ctx.res, result.data, 200, ctx.corsOrigin);
-        return;
-      }
-
-      sendError(
-        ctx.res,
-        400,
-        "ACTION_INVALID_INPUT",
-        "Either goalId or milestoneId query parameter is required.",
-        ctx.corsOrigin
-      );
+      sendSuccess(ctx.res, result.data, 200, ctx.corsOrigin);
     },
     { requiresAuth: true }
   );
@@ -160,6 +160,40 @@ export function registerActionRoutes(router: Router): void {
         return;
       }
       sendSuccess(ctx.res, result.data, 200, ctx.corsOrigin);
+    },
+    { requiresAuth: true }
+  );
+
+  router.post(
+    "/api/actions/:id/archive",
+    async (ctx) => {
+      const result = await ctx.container.actionService.archiveAction(
+        ctx.user!,
+        ctx.params.id
+      );
+      if (!result.success) {
+        const status = getStatusCodeForError(result.error.code);
+        sendError(ctx.res, status, result.error.code, result.error.message, ctx.corsOrigin);
+        return;
+      }
+      sendSuccess(ctx.res, result.data, 200, ctx.corsOrigin);
+    },
+    { requiresAuth: true }
+  );
+
+  router.delete(
+    "/api/actions/:id",
+    async (ctx) => {
+      const result = await ctx.container.actionService.deleteAction(
+        ctx.user!,
+        ctx.params.id
+      );
+      if (!result.success) {
+        const status = getStatusCodeForError(result.error.code);
+        sendError(ctx.res, status, result.error.code, result.error.message, ctx.corsOrigin);
+        return;
+      }
+      sendSuccess(ctx.res, { deleted: result.data }, 200, ctx.corsOrigin);
     },
     { requiresAuth: true }
   );

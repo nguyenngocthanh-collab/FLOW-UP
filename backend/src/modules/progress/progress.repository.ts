@@ -1,6 +1,6 @@
 import type {
   ActionCompletionResult, AuthenticatedUserContext, GoalId, GoalProgressResult,
-  MeasurementProgressResult, ProgressSummary,
+  MeasurementProgressResult, MilestoneCompletionResult, ProgressSummary, ProjectSummaryProgress,
 } from "./progress.types";
 
 export interface ProgressSourceAccess {
@@ -11,6 +11,8 @@ export interface ProgressSourceAccess {
   getGoalProgressInputs(user: AuthenticatedUserContext, goalId: GoalId): Promise<{
     measurementResults: MeasurementProgressResult[];
     actionResult: ActionCompletionResult | null;
+    milestoneResult?: MilestoneCompletionResult | null;
+    projectSummary?: ProjectSummaryProgress | null;
     childGoalResults: GoalProgressResult[];
   }>;
 }

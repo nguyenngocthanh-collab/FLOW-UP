@@ -2,17 +2,21 @@ import type { AuthenticatedUserContext } from "../auth/auth.types";
 
 export type { AuthenticatedUserContext };
 
-export type GoalStatus = string;
+export type GoalStatus = "ACTIVE" | "ON_HOLD" | "COMPLETED" | "CANCELLED" | "ARCHIVED";
+
+export type GoalPriorityTier = "TIER_1" | "TIER_2" | "MAINTENANCE" | "ON_HOLD" | "SOMEDAY";
 
 export interface Goal {
   id: string;
   workspaceId: string;
-  projectId: string | null;
-  parentGoalId: string | null;
   title: string;
   description: string | null;
+  category: string | null;
+  successCriteria: string | null;
   targetDate: string | null;
   status: GoalStatus;
+  priorityTier: GoalPriorityTier;
+  timeAllocationWeight: number | null;
   createdAt: string;
   updatedAt: string;
   archivedAt: string | null;
@@ -21,32 +25,30 @@ export interface Goal {
 export interface CreateGoalInput {
   title: string;
   description?: string | null;
+  category?: string | null;
+  successCriteria?: string | null;
   targetDate?: string | null;
-  projectId?: string | null;
-  parentGoalId?: string | null;
+  status?: GoalStatus;
+  priorityTier?: GoalPriorityTier;
+  timeAllocationWeight?: number | null;
 }
 
 export interface UpdateGoalInput {
   title?: string;
   description?: string | null;
+  category?: string | null;
+  successCriteria?: string | null;
   targetDate?: string | null;
+  status?: GoalStatus;
+  priorityTier?: GoalPriorityTier;
+  timeAllocationWeight?: number | null;
+  archivedAt?: string | null;
 }
 
 export interface ListGoalsFilter {
-  projectId?: string;
-  parentGoalId?: string | null;
-  status?: string;
-  includeArchived?: boolean;
-}
-
-export interface GoalHierarchyNode {
-  goal: Goal;
-  children: GoalHierarchyNode[];
-}
-
-export interface GoalScope {
-  projectId?: string;
-  rootGoalId?: string;
+  status?: GoalStatus;
+  priorityTier?: GoalPriorityTier;
+  category?: string;
   includeArchived?: boolean;
 }
 
@@ -56,12 +58,8 @@ export type GoalErrorCode =
   | "GOAL_UNAUTHENTICATED"
   | "GOAL_INVALID_TITLE"
   | "GOAL_INVALID_INPUT"
-  | "GOAL_PARENT_NOT_FOUND"
-  | "GOAL_PARENT_INVALID"
-  | "GOAL_CIRCULAR_REFERENCE"
   | "GOAL_INVALID_HIERARCHY"
   | "GOAL_INVALID_PLACEMENT"
-  | "GOAL_OWNERSHIP_MISMATCH"
   | "GOAL_PERSISTENCE_ERROR"
   | "GOAL_UNKNOWN_ERROR";
 
@@ -96,20 +94,13 @@ export interface GoalService {
     input: UpdateGoalInput
   ): Promise<GoalResult<Goal>>;
 
-  addChildGoal(
+  archiveGoal(
     user: AuthenticatedUserContext,
-    parentGoalId: string,
-    input: Omit<CreateGoalInput, "projectId" | "parentGoalId">
+    goalId: string
   ): Promise<GoalResult<Goal>>;
 
-  getGoalHierarchy(
+  deleteGoal(
     user: AuthenticatedUserContext,
-    scope?: GoalScope
-  ): Promise<GoalResult<GoalHierarchyNode[]>>;
-
-  validateParentChild(
-    user: AuthenticatedUserContext,
-    parentGoalId: string,
-    childGoalId: string
+    goalId: string
   ): Promise<GoalResult<boolean>>;
 }

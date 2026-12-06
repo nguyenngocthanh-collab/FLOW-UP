@@ -136,8 +136,9 @@ describe('FLOW-UP application', () => {
   it('loads the home completed-action count from saved actions', async () => {
     sessionStorage.setItem('flow-up.access-token', 'session-token');
     const goal = {
-      id: 'goal-1', workspaceId: 'ws-1', projectId: null, parentGoalId: null,
-      title: 'Learn Spanish', description: null, targetDate: null, status: 'ACTIVE',
+      id: 'goal-1', workspaceId: 'ws-1',
+      title: 'Learn Spanish', description: null, category: null, successCriteria: null,
+      targetDate: null, status: 'ACTIVE', priorityTier: 'TIER_1', timeAllocationWeight: null,
       createdAt: '', updatedAt: '', archivedAt: null,
     };
     vi.stubGlobal('fetch', vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
@@ -147,9 +148,8 @@ describe('FLOW-UP application', () => {
         : url.endsWith('/api/workspaces') ? [{ id: 'ws-1', userId: 'user-1', name: 'Personal Workspace', createdAt: '', updatedAt: '' }]
           : url.endsWith('/api/workspaces/overview')
           ? { workspace: { id: 'ws-1', userId: 'user-1', name: 'Personal Workspace', createdAt: '', updatedAt: '' }, projects: [], goalSummary: null }
-          : url.endsWith('/api/goals/hierarchy') ? [{ goal, children: [] }]
-            : url.endsWith('/api/goals') ? [goal]
-              : url.endsWith('/api/goals/goal-1/actions') ? [
+          : url.endsWith('/api/goals') ? [goal]
+              : url.endsWith('/api/actions') ? [
                   { id: 'action-1', status: 'COMPLETED' },
                   { id: 'action-2', status: 'TODO' },
                 ]
@@ -162,15 +162,16 @@ describe('FLOW-UP application', () => {
     const label = (await screen.findAllByText('COMPLETED ACTIONS'))[0];
     expect(label.parentElement).toHaveTextContent('1');
     expect(fetch).toHaveBeenCalledWith(
-      '/api/goals/goal-1/actions', expect.objectContaining({ method: 'GET' }),
+      '/api/actions', expect.objectContaining({ method: 'GET' }),
     );
   });
 
   it('creates a measurement and records a value inside its Goal', async () => {
     sessionStorage.setItem('flow-up.access-token', 'session-token');
     const goal = {
-      id: 'goal-measure', workspaceId: 'ws-1', projectId: null, parentGoalId: null,
-      title: 'Build a running habit', description: null, targetDate: null, status: 'ACTIVE',
+      id: 'goal-measure', workspaceId: 'ws-1',
+      title: 'Build a running habit', description: null, category: null, successCriteria: null,
+      targetDate: null, status: 'ACTIVE', priorityTier: 'TIER_1', timeAllocationWeight: null,
       createdAt: '', updatedAt: '', archivedAt: null,
     };
     let measurement: Record<string, unknown> | null = null;
@@ -182,8 +183,8 @@ describe('FLOW-UP application', () => {
       if (url.endsWith('/api/auth/session')) data = { user: { userId: 'user-1', email: 'person@example.com', isAuthenticated: true } };
       else if (url.endsWith('/api/workspaces')) data = [{ id: 'ws-1', userId: 'user-1', name: 'Personal Workspace', createdAt: '', updatedAt: '' }];
       else if (url.endsWith('/api/workspaces/overview')) data = { workspace: { id: 'ws-1', userId: 'user-1', name: 'Personal Workspace', createdAt: '', updatedAt: '' }, projects: [], goalSummary: null };
-      else if (url.endsWith('/api/goals/hierarchy')) data = [{ goal, children: [] }];
       else if (url.endsWith('/api/goals')) data = [goal];
+      else if (url.endsWith('/api/actions')) data = [];
       else if (url.endsWith('/api/progress/goals/goal-measure')) data = { goalId: goal.id, calculationStatus: 'RULE_NOT_CONFIGURED', goalProgress: { goalId: goal.id, progressValue: null, calculationStatus: 'RULE_NOT_CONFIGURED' }, actionCompletion: null, measurementProgress: [], childGoalProgress: [] };
       else if (url.endsWith('/api/goals/goal-measure/measurements')) data = measurement ? [measurement] : [];
       else if (url.endsWith('/history')) data = [...records];
@@ -203,7 +204,7 @@ describe('FLOW-UP application', () => {
     render(<App />);
     await openWorkspaceFromManager();
     fireEvent.click(within(screen.getByRole('navigation', { name: 'Main navigation' })).getByRole('button', { name: /Goals/ }));
-    fireEvent.click(await screen.findByRole('button', { name: /Build a running habit/ }));
+    fireEvent.click(await screen.findByText('Build a running habit'));
     fireEvent.click(await screen.findByRole('button', { name: '+ Add measurement' }));
     fireEvent.change(screen.getByLabelText('What will you measure?'), { target: { value: 'Runs per week' } });
     fireEvent.change(screen.getByLabelText('Unit (optional)'), { target: { value: 'runs' } });
@@ -212,7 +213,8 @@ describe('FLOW-UP application', () => {
     await screen.findByText('Runs per week');
     fireEvent.change(screen.getByLabelText('Record value'), { target: { value: '2' } });
     fireEvent.click(screen.getByRole('button', { name: 'Record' }));
-    expect(await screen.findByText('2 runs')).toBeInTheDocument();
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/measurements/measurement-1/records', expect.objectContaining({ method: 'POST' })));
+    expect(await screen.findByText(/2 runs · Target 3 runs/)).toBeInTheDocument();
   });
 
   it('opens an evidence-based Goal review with separate outcome and action progress', async () => {
@@ -232,6 +234,10 @@ describe('FLOW-UP application', () => {
           : url.endsWith('/api/goals/hierarchy') ? [{ goal, children: [] }]
             : url.endsWith('/api/goals') ? [goal]
               : url.endsWith('/api/progress/goals/goal-review') ? { goalId: goal.id, goalProgress: { goalId: goal.id, progressValue: null, calculationStatus: 'RULE_NOT_CONFIGURED' }, actionCompletion: { totalActions: 2, completedActions: 1, incompleteActions: 1, completionValue: 50, calculationStatus: 'CALCULATED' }, measurementProgress: [], childGoalProgress: [] }
+              : url.endsWith('/api/actions') ? [
+                  { id: 'action-review', goalId: goal.id, projectId: null, title: 'Complete first run', status: 'COMPLETED', archivedAt: null },
+                  { id: 'action-review-open', goalId: goal.id, projectId: null, title: 'Plan next run', status: 'TODO', archivedAt: null },
+                ]
                 : url.endsWith('/api/goals/goal-review/actions') ? [{ id: 'action-review', goalId: goal.id, title: 'Complete first run', status: 'COMPLETED', archivedAt: null }]
                   : url.endsWith('/api/goals/goal-review/measurements') ? [{ id: 'measurement-review', goalId: goal.id, label: 'Distance', valueType: 'NUMBER', unit: 'km', targetValue: 5, archivedAt: null }]
                     : url.endsWith('/api/actions/action-review/execution') ? { actionId: 'action-review', actualCompletedAt: '2026-11-17T09:00:00Z', executionNote: 'Ran in the park' }
@@ -273,7 +279,7 @@ describe('FLOW-UP application', () => {
       }
       return { ok: true, status: 200, json: async () => ({ success: true, data }) };
     }));
-    render(<PlanningCalendar actions={actions} goals={goals} actionsLoaded actionsLoadError={false} initialDate="2026-11-18" onRefreshActions={vi.fn()} onOpenGoal={vi.fn()} onLogExecution={vi.fn()} />);
+    render(<PlanningCalendar actions={actions} goals={goals} projects={[]} actionsLoaded actionsLoadError={false} initialDate="2026-11-18" onRefreshActions={vi.fn()} onOpenGoal={vi.fn()} onLogExecution={vi.fn()} />);
 
     await waitFor(() => expect(screen.queryByText('Loading schedules…')).not.toBeInTheDocument());
     expect(await screen.findByText('Morning run')).toBeInTheDocument();

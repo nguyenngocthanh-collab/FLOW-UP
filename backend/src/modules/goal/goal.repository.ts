@@ -6,9 +6,7 @@ import type {
 } from "./goal.types";
 
 /**
- * D01 persistence boundary.
- * Implementations must enforce foreign keys and atomic writes for hierarchy changes.
- * Workspace/project ownership must not be inferred from IDs supplied by the client.
+ * D01 persistence boundary for top-level Goals.
  */
 export interface GoalRepository {
   createGoal(workspaceId: string, input: CreateGoalInput): Promise<Goal>;
@@ -18,7 +16,7 @@ export interface GoalRepository {
     filter?: ListGoalsFilter
   ): Promise<Goal[]>;
   updateGoal(goalId: string, input: UpdateGoalInput): Promise<Goal>;
-  findDescendantIds(goalId: string): Promise<string[]>;
+  deleteGoal(goalId: string): Promise<boolean>;
 }
 
 /**
@@ -26,9 +24,4 @@ export interface GoalRepository {
  */
 export interface GoalWorkspaceAccess {
   getCurrentWorkspaceId(userId: string, selectedWorkspaceId?: string): Promise<string | null>;
-  validateProjectInWorkspace(
-    userId: string,
-    workspaceId: string,
-    projectId: string
-  ): Promise<boolean>;
 }

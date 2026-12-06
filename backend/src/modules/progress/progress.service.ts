@@ -80,6 +80,8 @@ export class ProgressService {
       goalProgress,
       measurementProgress: inputs.measurementResults,
       actionCompletion: inputs.actionResult,
+      ...(inputs.milestoneResult !== undefined ? { milestoneCompletion: inputs.milestoneResult } : {}),
+      ...(inputs.projectSummary !== undefined ? { projectSummary: inputs.projectSummary } : {}),
       childGoalProgress: inputs.childGoalResults,
       calculationStatus: this.rules.combineStatuses([
         goalProgress.calculationStatus,

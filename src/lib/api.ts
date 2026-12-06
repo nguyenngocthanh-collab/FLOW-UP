@@ -1,5 +1,6 @@
 import type {
   Action,
+  ActionPriority,
   ActionStatus,
   AIClarification,
   AIFeasibility,
@@ -7,12 +8,14 @@ import type {
   DailyPlan,
   Execution,
   Goal,
-  GoalNode,
+  GoalPriorityTier,
+  GoalStatus,
   Measurement,
   MeasurementRecord,
   Milestone,
   ProgressSummary,
   Project,
+  ProjectStatus,
   Schedule,
   UserContext,
   Workspace,
@@ -20,6 +23,7 @@ import type {
 
 export type {
   Action,
+  ActionPriority,
   ActionStatus,
   AIClarification,
   AIFeasibility,
@@ -28,12 +32,14 @@ export type {
   DailyPlan,
   Execution,
   Goal,
-  GoalNode,
+  GoalPriorityTier,
+  GoalStatus,
   Measurement,
   MeasurementRecord,
   Milestone,
   ProgressSummary,
   Project,
+  ProjectStatus,
   Schedule,
   UserContext,
   Workspace,
@@ -158,76 +164,156 @@ export const api = {
     get<{
       workspace: Workspace;
       projects: Project[];
-      goalSummary: { independentGoalCount: number } | null;
+      goalSummary: { goalCount: number } | null;
     }>('/api/workspaces/overview'),
-  projects: () => get<Project[]>('/api/projects'),
-  createProject: (body: { name: string; description?: string }) =>
-    post<Project>('/api/projects', body),
+
+  // Projects
+  projects: (goalId?: string | null) =>
+    get<Project[]>(
+      goalId === undefined
+        ? '/api/projects'
+        : `/api/projects?goalId=${encodeURIComponent(goalId === null ? 'null' : goalId)}`,
+    ),
+  createProject: (body: {
+    name: string;
+    description?: string | null;
+    goalId?: string | null;
+    status?: ProjectStatus;
+    startDate?: string | null;
+    deadline?: string | null;
+  }) => post<Project>('/api/projects', body),
   project: (id: string) =>
     get<Project>(`/api/projects/${encodeURIComponent(id)}`),
-  goals: (projectId?: string) =>
-    get<Goal[]>(
-      `/api/goals${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`,
-    ),
+  updateProject: (
+    id: string,
+    body: {
+      name?: string;
+      description?: string | null;
+      goalId?: string | null;
+      status?: ProjectStatus;
+      startDate?: string | null;
+      deadline?: string | null;
+    },
+  ) => patch<Project>(`/api/projects/${encodeURIComponent(id)}`, body),
+  archiveProject: (id: string) =>
+    post<Project>(`/api/projects/${encodeURIComponent(id)}/archive`),
+  deleteProject: (id: string) =>
+    del<{ deleted: boolean }>(`/api/projects/${encodeURIComponent(id)}`),
+
+  // Goals
+  goals: () => get<Goal[]>('/api/goals'),
   goal: (id: string) => get<Goal>(`/api/goals/${encodeURIComponent(id)}`),
-  hierarchy: (projectId?: string) =>
-    get<GoalNode[]>(
-      `/api/goals/hierarchy${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`,
-    ),
   createGoal: (body: {
     title: string;
-    description?: string;
+    description?: string | null;
+    category?: string | null;
+    successCriteria?: string | null;
     targetDate?: string | null;
-    projectId?: string | null;
-    parentGoalId?: string | null;
+    status?: GoalStatus;
+    priorityTier?: GoalPriorityTier;
+    timeAllocationWeight?: number | null;
   }) => post<Goal>('/api/goals', body),
-  createChildGoal: (
-    parentId: string,
-    body: { title: string; description?: string; targetDate?: string | null },
-  ) => post<Goal>(`/api/goals/${encodeURIComponent(parentId)}/children`, body),
-  milestones: (goalId: string) =>
-    get<Milestone[]>(`/api/goals/${encodeURIComponent(goalId)}/milestones`),
-  createMilestone: (body: {
-    goalId: string;
-    title: string;
-    description?: string;
-    targetDate?: string | null;
-  }) => post<Milestone>('/api/milestones', body),
-  completeMilestone: (id: string) =>
-    post<Milestone>(`/api/milestones/${encodeURIComponent(id)}/complete`),
-  updateMilestone: (
+  updateGoal: (
     id: string,
     body: {
       title?: string;
       description?: string | null;
+      category?: string | null;
+      successCriteria?: string | null;
+      targetDate?: string | null;
+      status?: GoalStatus;
+      priorityTier?: GoalPriorityTier;
+      timeAllocationWeight?: number | null;
+    },
+  ) => patch<Goal>(`/api/goals/${encodeURIComponent(id)}`, body),
+  archiveGoal: (id: string) =>
+    post<Goal>(`/api/goals/${encodeURIComponent(id)}/archive`),
+  deleteGoal: (id: string) =>
+    del<{ deleted: boolean }>(`/api/goals/${encodeURIComponent(id)}`),
+
+  // Milestones
+  allMilestones: () => get<Milestone[]>('/api/milestones'),
+  milestones: (goalId: string) =>
+    get<Milestone[]>(`/api/goals/${encodeURIComponent(goalId)}/milestones`),
+  projectMilestones: (projectId: string) =>
+    get<Milestone[]>(`/api/projects/${encodeURIComponent(projectId)}/milestones`),
+  createMilestone: (body: {
+    goalId?: string | null;
+    projectId?: string | null;
+    title: string;
+    description?: string | null;
+    completionCriteria?: string | null;
+    targetDate?: string | null;
+  }) => post<Milestone>('/api/milestones', body),
+  completeMilestone: (id: string) =>
+    post<Milestone>(`/api/milestones/${encodeURIComponent(id)}/complete`),
+  reopenMilestone: (id: string) =>
+    post<Milestone>(`/api/milestones/${encodeURIComponent(id)}/reopen`),
+  updateMilestone: (
+    id: string,
+    body: {
+      goalId?: string | null;
+      projectId?: string | null;
+      title?: string;
+      description?: string | null;
+      completionCriteria?: string | null;
       targetDate?: string | null;
     },
   ) => patch<Milestone>(`/api/milestones/${encodeURIComponent(id)}`, body),
+  deleteMilestone: (id: string) =>
+    del<{ deleted: boolean }>(`/api/milestones/${encodeURIComponent(id)}`),
+
+  // Actions
+  allActions: () => get<Action[]>('/api/actions'),
   actions: (goalId: string) =>
     get<Action[]>(`/api/goals/${encodeURIComponent(goalId)}/actions`),
+  projectActions: (projectId: string) =>
+    get<Action[]>(`/api/projects/${encodeURIComponent(projectId)}/actions`),
   createAction: (body: {
-    goalId: string;
-    milestoneId?: string | null;
+    projectId?: string | null;
+    goalId?: string | null;
     title: string;
-    description?: string;
+    description?: string | null;
+    priority?: ActionPriority;
+    dueDate?: string | null;
+    scheduledDate?: string | null;
+    estimatedDurationMinutes?: number | null;
+    recurrenceRule?: string | null;
   }) => post<Action>('/api/actions', body),
   updateActionStatus: (id: string, status: ActionStatus) =>
     patch<Action>(`/api/actions/${encodeURIComponent(id)}/status`, { status }),
   updateAction: (
     id: string,
-    body: { title?: string; description?: string | null },
+    body: {
+      projectId?: string | null;
+      goalId?: string | null;
+      title?: string;
+      description?: string | null;
+      priority?: ActionPriority;
+      dueDate?: string | null;
+      scheduledDate?: string | null;
+      estimatedDurationMinutes?: number | null;
+      recurrenceRule?: string | null;
+    },
   ) => patch<Action>(`/api/actions/${encodeURIComponent(id)}`, body),
+  archiveAction: (id: string) =>
+    post<Action>(`/api/actions/${encodeURIComponent(id)}/archive`),
+  deleteAction: (id: string) =>
+    del<{ deleted: boolean }>(`/api/actions/${encodeURIComponent(id)}`),
   recordExecution: (
     id: string,
     body: {
       actualStartedAt?: string | null;
       actualCompletedAt?: string | null;
+      actualDurationMinutes?: number | null;
       executionNote?: string | null;
     },
   ) =>
     post<Execution>(`/api/actions/${encodeURIComponent(id)}/execution`, body),
   execution: (id: string) =>
     get<Execution | null>(`/api/actions/${encodeURIComponent(id)}/execution`),
+
+  // Progress & Measurements
   progress: (goalId: string) =>
     get<ProgressSummary>(`/api/progress/goals/${encodeURIComponent(goalId)}`),
   measurements: (goalId: string) =>
@@ -261,6 +347,8 @@ export const api = {
       `/api/measurements/${encodeURIComponent(id)}/records`,
       body,
     ),
+
+  // AI
   understandGoal: (input: string) =>
     post<AIClarification>('/api/ai/goal-understanding', { input }),
   assessGoalFeasibility: (input: string) =>
@@ -285,6 +373,8 @@ export const api = {
     }>(`/api/ai/proposals/${encodeURIComponent(id)}/apply`, { selection }),
   rejectAIProposal: (id: string) =>
     post<AIProposal>(`/api/ai/proposals/${encodeURIComponent(id)}/reject`),
+
+  // Planning
   createDailyPlan: (date: string) =>
     post<DailyPlan>('/api/planning/daily-plans', { date }),
   dailyPlan: (date: string) =>

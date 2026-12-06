@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { createWorkspaceService } from "../../src/modules/workspace/workspace.service";
-import type { WorkspaceRepository } from "../../src/modules/workspace/workspace.repository";
+import type {
+  GoalSummaryReader,
+  WorkspaceRepository
+} from "../../src/modules/workspace/workspace.repository";
 import type { Project, Workspace } from "../../src/modules/workspace/workspace.types";
 
 const user = {
@@ -20,10 +23,15 @@ const workspace: Workspace = {
 const project: Project = {
   id: "project-1",
   workspaceId: "workspace-1",
+  goalId: null,
   name: "FLOW-UP",
   description: null,
+  status: "ACTIVE",
+  startDate: null,
+  deadline: null,
   createdAt: "2026-11-17T00:00:00.000Z",
-  updatedAt: "2026-11-17T00:00:00.000Z"
+  updatedAt: "2026-11-17T00:00:00.000Z",
+  archivedAt: null
 };
 
 function makeRepository(): WorkspaceRepository {
@@ -34,7 +42,12 @@ function makeRepository(): WorkspaceRepository {
     listWorkspacesByUserId: vi.fn(async () => [workspace]),
     createWorkspace: vi.fn(async (_userId, name) => ({ ...workspace, id: "workspace-2", name })),
     deleteWorkspace: vi.fn(async () => true),
-    createProject: vi.fn(async () => project),
+    createProject: vi.fn(async (_wsId, input) => ({
+      ...project,
+      ...input,
+      goalId: input.goalId ?? null,
+      description: input.description ?? null
+    })),
     findProjectById: vi.fn(async () => project),
     listProjectsByWorkspaceId: vi.fn(async () => [project]),
     updateProject: vi.fn(async (_id, input) => ({
@@ -43,7 +56,15 @@ function makeRepository(): WorkspaceRepository {
       name: input.name ?? project.name,
       description:
         input.description === undefined ? project.description : input.description
-    }))
+    })),
+    deleteProject: vi.fn(async () => true)
+  };
+}
+
+function makeGoalReader(validGoal = true): GoalSummaryReader {
+  return {
+    getGoalCount: vi.fn(async () => 1),
+    validateGoalInWorkspace: vi.fn(async () => validGoal)
   };
 }
 
@@ -75,9 +96,9 @@ describe("B02 workspace service", () => {
     expect(repository.getOrCreatePersonalWorkspace).toHaveBeenCalledWith("user-1");
   });
 
-  it("creates a project inside the authenticated user's workspace", async () => {
+  it("creates an independent project inside the authenticated user's workspace", async () => {
     const repository = makeRepository();
-    const service = createWorkspaceService(repository);
+    const service = createWorkspaceService(repository, makeGoalReader());
 
     const result = await service.createProject(user, {
       name: " FLOW-UP ",
@@ -87,8 +108,34 @@ describe("B02 workspace service", () => {
     expect(result.success).toBe(true);
     expect(repository.createProject).toHaveBeenCalledWith("workspace-1", {
       name: "FLOW-UP",
-      description: "MVP"
+      description: "MVP",
+      goalId: null,
+      status: "ACTIVE",
+      startDate: null,
+      deadline: null
     });
+  });
+
+  it("creates a project associated with one primary Goal and rejects invalid Goal", async () => {
+    const repository = makeRepository();
+    const validService = createWorkspaceService(repository, makeGoalReader(true));
+    const ok = await validService.createProject(user, {
+      name: "Build MVP",
+      goalId: "goal-1",
+      deadline: "2026-12-31"
+    });
+    expect(ok.success).toBe(true);
+    expect(repository.createProject).toHaveBeenCalledWith(
+      "workspace-1",
+      expect.objectContaining({ goalId: "goal-1", deadline: "2026-12-31" })
+    );
+
+    const invalidService = createWorkspaceService(repository, makeGoalReader(false));
+    const fail = await invalidService.createProject(user, {
+      name: "Bad Goal Project",
+      goalId: "goal-other-ws"
+    });
+    expect(fail).toMatchObject({ success: false, error: { code: "PROJECT_INVALID_GOAL" } });
   });
 
   it("rejects a project owned by another user's workspace", async () => {

@@ -1,19 +1,15 @@
 import type { GoalError, GoalErrorCode } from "./goal.types";
 
 const ERROR_MESSAGES: Record<GoalErrorCode, string> = {
-  GOAL_NOT_FOUND: "Không tìm thấy Goal.",
-  GOAL_ACCESS_DENIED: "Bạn không có quyền truy cập Goal này.",
-  GOAL_UNAUTHENTICATED: "Bạn cần đăng nhập để tiếp tục.",
-  GOAL_INVALID_TITLE: "Tiêu đề Goal không hợp lệ.",
-  GOAL_INVALID_INPUT: "Dữ liệu Goal không hợp lệ.",
-  GOAL_PARENT_NOT_FOUND: "Không tìm thấy Parent Goal.",
-  GOAL_PARENT_INVALID: "Quan hệ Parent–Child không hợp lệ.",
-  GOAL_CIRCULAR_REFERENCE: "Thao tác sẽ tạo circular reference.",
-  GOAL_INVALID_HIERARCHY: "Cấu trúc Goal hierarchy không hợp lệ.",
-  GOAL_INVALID_PLACEMENT: "Vị trí Goal không hợp lệ.",
-  GOAL_OWNERSHIP_MISMATCH: "Ownership của các Goal không khớp.",
-  GOAL_PERSISTENCE_ERROR: "Không thể lưu hoặc truy xuất Goal.",
-  GOAL_UNKNOWN_ERROR: "Đã xảy ra lỗi không xác định."
+  GOAL_NOT_FOUND: "Goal not found.",
+  GOAL_ACCESS_DENIED: "You do not have access to this Goal.",
+  GOAL_UNAUTHENTICATED: "Authentication is required.",
+  GOAL_INVALID_TITLE: "Goal title is required and must be 160 characters or fewer.",
+  GOAL_INVALID_INPUT: "Goal input is invalid.",
+  GOAL_INVALID_HIERARCHY: "Goals are top-level outcomes and cannot be nested under other Goals or Projects.",
+  GOAL_INVALID_PLACEMENT: "Goals cannot be nested inside another entity.",
+  GOAL_PERSISTENCE_ERROR: "Could not save or load Goal.",
+  GOAL_UNKNOWN_ERROR: "An unexpected error occurred."
 };
 
 export function createGoalError(code: GoalErrorCode): GoalError {

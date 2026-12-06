@@ -1,9 +1,14 @@
-
 import { randomUUID } from "node:crypto";
 import type { DatabaseConnection } from "../infrastructure/database/sqlite.ts";
-import { AIOrchestrationService, GeminiAIProvider, SqliteAIProposalRepository,
-  GoalDiscoveryContextReader, GoalDiscoveryOutputValidator, GoalProposalDomainApplier,
-  AIUsageLimiter } from "../modules/ai-orchestration/index.ts";
+import {
+  AIOrchestrationService,
+  GeminiAIProvider,
+  SqliteAIProposalRepository,
+  GoalDiscoveryContextReader,
+  GoalDiscoveryOutputValidator,
+  GoalProposalDomainApplier,
+  AIUsageLimiter
+} from "../modules/ai-orchestration/index.ts";
 import type { AIProvider } from "../modules/ai-orchestration/ai-orchestration.repository";
 
 import {
@@ -46,14 +51,13 @@ import {
 import {
   createMilestoneService,
   type MilestoneService,
-  type MilestoneGoalAccess
+  type MilestoneParentAccess
 } from "../modules/milestone/index.ts";
 
 import {
   createActionService,
   type ActionService,
-  type ActionGoalAccess,
-  type ActionMilestoneAccess
+  type ActionParentAccess
 } from "../modules/action/index.ts";
 
 import {
@@ -71,7 +75,11 @@ import {
   type ProgressRules,
   type ProgressSourceAccess
 } from "../modules/progress/index.ts";
-import { MeasurementError, MeasurementService, MVPMeasurementRules } from "../modules/measurement/index.ts";
+import {
+  MeasurementError,
+  MeasurementService,
+  MVPMeasurementRules
+} from "../modules/measurement/index.ts";
 import { SqliteMeasurementRepository } from "../infrastructure/repositories/sqlite-measurement.repository.ts";
 
 export interface ApplicationContainer {
@@ -98,7 +106,14 @@ export interface ApplicationContainer {
 
 export interface ContainerConfig {
   auth?: AuthConfig;
-  ai?: { apiKey?: string; model?: string; timeoutMs?: number; perUserDaily?: number; globalDaily?: number; provider?: AIProvider };
+  ai?: {
+    apiKey?: string;
+    model?: string;
+    timeoutMs?: number;
+    perUserDaily?: number;
+    globalDaily?: number;
+    provider?: AIProvider;
+  };
 }
 
 export function createApplicationContainer(
@@ -126,69 +141,68 @@ export function createApplicationContainer(
     devMode: authConfig.devMode ?? false
   });
 
-  // 3. B02 Workspace Service
+  // 3. B02 Workspace & Project Service
   const goalSummaryReader: GoalSummaryReader = {
-    async getIndependentGoalCount(workspaceId: string): Promise<number> {
-      return goalRepo.countIndependentGoals(workspaceId);
+    async getGoalCount(workspaceId: string): Promise<number> {
+      return goalRepo.countGoalsInWorkspace(workspaceId);
     },
 
-    async getProjectGoalCount(projectId: string): Promise<number> {
-      return goalRepo.countProjectGoals(projectId);
+    async validateGoalInWorkspace(workspaceId: string, goalId: string): Promise<boolean> {
+      const goal = await goalRepo.findGoalById(goalId);
+      return Boolean(goal && goal.workspaceId === workspaceId && goal.archivedAt === null);
     }
   };
 
-  const workspaceService = createWorkspaceService(
-    workspaceRepo,
-    goalSummaryReader
-  );
+  const workspaceService = createWorkspaceService(workspaceRepo, goalSummaryReader);
 
   // 4. B03 Goal Service
   const goalWorkspaceAccess: GoalWorkspaceAccess = {
-    async getCurrentWorkspaceId(userId: string, selectedWorkspaceId?: string): Promise<string | null> {
+    async getCurrentWorkspaceId(
+      userId: string,
+      selectedWorkspaceId?: string
+    ): Promise<string | null> {
       const ws = selectedWorkspaceId
         ? await workspaceRepo.findWorkspaceById(selectedWorkspaceId)
         : await workspaceRepo.findWorkspaceByUserId(userId);
       if (ws && ws.userId !== userId) return null;
       return ws?.id ?? null;
-    },
-
-    async validateProjectInWorkspace(
-      userId: string,
-      workspaceId: string,
-      projectId: string
-    ): Promise<boolean> {
-      const project = await workspaceRepo.findProjectById(projectId);
-
-      if (!project || project.workspaceId !== workspaceId) {
-        return false;
-      }
-
-      const ws = await workspaceRepo.findWorkspaceById(workspaceId);
-      return ws?.userId === userId;
     }
   };
 
-  const goalService = createGoalService(
-    goalRepo,
-    goalWorkspaceAccess
-  );
+  const goalService = createGoalService(goalRepo, goalWorkspaceAccess);
 
-  // 5. B04 Milestone Service
-  const milestoneGoalAccess: MilestoneGoalAccess = {
+  // 5. B04 Milestone Service (supports Goal OR Project parent)
+  const milestoneParentAccess: MilestoneParentAccess = {
+    async getCurrentWorkspaceId(user) {
+      return goalWorkspaceAccess.getCurrentWorkspaceId(user.userId, user.workspaceId);
+    },
+
     async getGoalForUser(user, goalId) {
       const res = await goalService.getGoal(user, goalId);
-
       if (!res.success) {
-        return {
-          success: false,
-          error: res.error
-        };
+        return { success: false, error: res.error };
       }
-
       return {
         success: true,
         data: {
           id: res.data.id,
+          workspaceId: res.data.workspaceId,
+          status: res.data.status,
+          archivedAt: res.data.archivedAt
+        }
+      };
+    },
+
+    async getProjectForUser(user, projectId) {
+      const res = await workspaceService.getProject(user, projectId);
+      if (!res.success) {
+        return { success: false, error: res.error };
+      }
+      return {
+        success: true,
+        data: {
+          id: res.data.id,
+          workspaceId: res.data.workspaceId,
           status: res.data.status,
           archivedAt: res.data.archivedAt
         }
@@ -198,75 +212,44 @@ export function createApplicationContainer(
 
   const milestoneService = createMilestoneService(
     milestoneRepo,
-    milestoneGoalAccess
+    milestoneParentAccess
   );
 
-  // 6. B05 Action Service
-  const actionGoalAccess: ActionGoalAccess = {
+  // 6. B05 Action Service (supports Project Action, Direct Goal Action, or Standalone Action)
+  const actionParentAccess: ActionParentAccess = {
+    async getCurrentWorkspaceId(user) {
+      return goalWorkspaceAccess.getCurrentWorkspaceId(user.userId, user.workspaceId);
+    },
+
     async validateGoal(user, goalId) {
       const res = await goalService.getGoal(user, goalId);
-
       if (!res.success) {
-        return {
-          success: false,
-          error: res.error
-        };
+        return { success: false, error: res.error };
       }
-
       return {
         success: true,
-        data: {
-          id: res.data.id
-        }
+        data: { id: res.data.id, workspaceId: res.data.workspaceId }
+      };
+    },
+
+    async validateProject(user, projectId) {
+      const res = await workspaceService.getProject(user, projectId);
+      if (!res.success) {
+        return { success: false, error: res.error };
+      }
+      return {
+        success: true,
+        data: { id: res.data.id, workspaceId: res.data.workspaceId }
       };
     }
   };
 
-  const actionMilestoneAccess: ActionMilestoneAccess = {
-    async validateMilestone(user, milestoneId, goalId) {
-      const res = await milestoneService.getMilestone(
-        user,
-        milestoneId
-      );
-
-      if (!res.success) {
-        return {
-          success: false,
-          error: res.error
-        };
-      }
-
-      if (res.data.goalId !== goalId) {
-        return {
-          success: false,
-          error: {
-            code: "ACTION_INVALID_ASSOCIATION",
-            message: "Milestone does not belong to specified Goal"
-          }
-        };
-      }
-
-      return {
-        success: true,
-        data: {
-          id: res.data.id,
-          goalId: res.data.goalId
-        }
-      };
-    }
-  };
-
-  const actionService = createActionService(
-    actionRepo,
-    actionGoalAccess,
-    actionMilestoneAccess
-  );
+  const actionService = createActionService(actionRepo, actionParentAccess);
 
   // 7. B07 Planning Service
   const actionAccess: ActionAccess = {
     async assertCanAccessAction(user, actionId) {
       const res = await actionService.getAction(user, actionId);
-
       if (!res.success) {
         throw new PlanningError(
           "SCHEDULE_ACCESS_DENIED",
@@ -287,16 +270,10 @@ export function createApplicationContainer(
     },
 
     async assertCanAccessSchedule(user, schedule) {
-      await actionAccess.assertCanAccessAction(
-        user,
-        schedule.actionId
-      );
+      await actionAccess.assertCanAccessAction(user, schedule.actionId);
 
       if (schedule.dailyPlanId) {
-        const plan = await planningRepo.getDailyPlan(
-          schedule.dailyPlanId
-        );
-
+        const plan = await planningRepo.getDailyPlan(schedule.dailyPlanId);
         if (plan && plan.userId !== user.userId) {
           throw new PlanningError(
             "SCHEDULE_ACCESS_DENIED",
@@ -312,19 +289,23 @@ export function createApplicationContainer(
       const start = Date.parse(startAt);
       const end = Date.parse(endAt);
 
-      if (
-        !Number.isFinite(start) ||
-        !Number.isFinite(end) ||
-        end <= start
-      ) {
+      if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
         throw new PlanningError(
           "SCHEDULE_INVALID_TIME_RANGE",
           "Schedule end time must be after start time."
         );
       }
-      const overlaps = await planningRepo.findOverlappingSchedules(userId, startAt, endAt, excludeScheduleId);
+      const overlaps = await planningRepo.findOverlappingSchedules(
+        userId,
+        startAt,
+        endAt,
+        excludeScheduleId
+      );
       if (overlaps.length) {
-        throw new PlanningError("SCHEDULE_CONFLICT", "This time overlaps another scheduled Action. Choose a different time.");
+        throw new PlanningError(
+          "SCHEDULE_CONFLICT",
+          "This time overlaps another scheduled Action. Choose a different time."
+        );
       }
     },
 
@@ -361,7 +342,6 @@ export function createApplicationContainer(
   const progressSources: ProgressSourceAccess = {
     async assertCanAccessGoal(user, goalId) {
       const res = await goalService.getGoal(user, goalId);
-
       if (!res.success) {
         throw new ProgressError(
           "PROGRESS_ACCESS_DENIED",
@@ -371,84 +351,113 @@ export function createApplicationContainer(
     },
 
     async getMeasurementProgressInputs() {
-      // B06 is intentionally not integrated
       return [];
     },
 
     async getActionProgressInput(_user, goalId) {
-      const actions = await actionRepo.listByGoal(goalId);
+      const goal = await goalRepo.findGoalById(goalId);
+      const directActions = await actionRepo.listByGoal(goalId);
+      const projects = goal
+        ? await workspaceRepo.listProjectsByWorkspaceId(goal.workspaceId, { goalId })
+        : [];
+      const projectActions = (
+        await Promise.all(projects.map((project) => actionRepo.listByProject(project.id)))
+      ).flat();
+
       return {
         goalId,
-        actions
+        actions: [...directActions, ...projectActions]
       };
     },
 
-    async getChildGoalIds(user, goalId) {
-      const wsId = await goalWorkspaceAccess.getCurrentWorkspaceId(
-        user.userId,
-        user.workspaceId
-      );
-
-      if (!wsId) return [];
-
-      const children = await goalRepo.listGoalsByWorkspaceId(
-        wsId,
-        {
-          parentGoalId: goalId
-        }
-      );
-
-      return children.map((c) => c.id);
+    async getChildGoalIds() {
+      // Child goals are obsolete in the restructured domain model.
+      return [];
     },
 
-    async getGoalProgressInputs(user, goalId) {
-      const childGoalIds = await this.getChildGoalIds(
-        user,
-        goalId
-      );
+    async getGoalProgressInputs(_user, goalId) {
+      const goal = await goalRepo.findGoalById(goalId);
+      const projects = goal
+        ? await workspaceRepo.listProjectsByWorkspaceId(goal.workspaceId, { goalId })
+        : [];
 
-      const actions = (await actionRepo.listByGoal(goalId)).filter((action) => !action.archivedAt);
-      const completedCount = actions.filter((action) => action.status === "COMPLETED").length;
+      const directActions = await actionRepo.listByGoal(goalId);
+      const projectActionLists = await Promise.all(
+        projects.map((project) => actionRepo.listByProject(project.id))
+      );
+      const allActions = [...directActions, ...projectActionLists.flat()].filter(
+        (action) => !action.archivedAt && action.status !== "CANCELLED"
+      );
+      const completedActionCount = allActions.filter(
+        (action) => action.status === "COMPLETED"
+      ).length;
+
+      const directMilestones = await milestoneRepo.listMilestonesByGoal(goalId);
+      const projectMilestoneLists = await Promise.all(
+        projects.map((project) => milestoneRepo.listMilestonesByProject(project.id))
+      );
+      const allMilestones = [...directMilestones, ...projectMilestoneLists.flat()];
+      const completedMilestoneCount = allMilestones.filter(
+        (m) => m.status === "COMPLETED"
+      ).length;
+
       const definitions = await measurementRepo.listMeasurementsByGoal(goalId, false);
-      const measurementResults = await Promise.all(definitions.map(async (measurement) => {
-        const record = (await measurementRepo.listRecords(measurement.id, { limit: 1 }))[0] ?? null;
-        const comparable = record !== null && measurement.targetValue !== null;
-        return {
-          measurementId: measurement.id,
-          currentValue: record?.value ?? null,
-          targetValue: measurement.targetValue,
-          progressValue: null,
-          calculationStatus: comparable ? "RULE_NOT_CONFIGURED" as const : "INSUFFICIENT_DATA" as const,
-          calculationContext: {
-            unit: measurement.unit,
-            latestRecordedAt: record?.recordedAt ?? null,
-            reason: !record ? "No value has been recorded." : measurement.targetValue === null ? "No target is defined." : "Target direction is undefined; no percentage is inferred."
-          }
-        };
-      }));
+      const measurementResults = await Promise.all(
+        definitions.map(async (measurement) => {
+          const record =
+            (await measurementRepo.listRecords(measurement.id, { limit: 1 }))[0] ?? null;
+          const comparable = record !== null && measurement.targetValue !== null;
+          return {
+            measurementId: measurement.id,
+            currentValue: record?.value ?? null,
+            targetValue: measurement.targetValue,
+            progressValue: null,
+            calculationStatus: comparable
+              ? ("RULE_NOT_CONFIGURED" as const)
+              : ("INSUFFICIENT_DATA" as const),
+            calculationContext: {
+              unit: measurement.unit,
+              latestRecordedAt: record?.recordedAt ?? null,
+              reason: !record
+                ? "No value has been recorded."
+                : measurement.targetValue === null
+                  ? "No target is defined."
+                  : "Target direction is undefined; no percentage is inferred."
+            }
+          };
+        })
+      );
 
       return {
         measurementResults,
-
         actionResult: {
           goalId,
-          totalActions: actions.length,
-          completedActions: completedCount,
-          incompleteActions: actions.length - completedCount,
-          completionValue: actions.length ? (completedCount / actions.length) * 100 : null,
-          calculationStatus: actions.length ? "CALCULATED" as const : "NOT_APPLICABLE" as const,
+          totalActions: allActions.length,
+          completedActions: completedActionCount,
+          incompleteActions: allActions.length - completedActionCount,
+          completionValue: allActions.length
+            ? (completedActionCount / allActions.length) * 100
+            : null,
+          calculationStatus: allActions.length
+            ? ("CALCULATED" as const)
+            : ("NOT_APPLICABLE" as const),
           calculationContext: {
-            note: "Completed active Actions divided by total active Actions; this is execution completion, not Goal outcome progress."
+            note: "Completed active Actions (direct + project Actions) divided by total active Actions; this is execution completion, not Goal outcome progress."
           }
         },
-
-        childGoalResults: childGoalIds.map((id) => ({
-          goalId: id,
-          progressValue: null,
-          calculationStatus: "RULE_NOT_CONFIGURED" as const,
-          contributingSources: [],
-          calculationContext: {}
-        }))
+        milestoneResult: {
+          totalMilestones: allMilestones.length,
+          completedMilestones: completedMilestoneCount,
+          completionValue: allMilestones.length
+            ? (completedMilestoneCount / allMilestones.length) * 100
+            : null
+        },
+        projectSummary: {
+          totalProjects: projects.length,
+          completedProjects: projects.filter((p) => p.status === "COMPLETED").length,
+          activeProjects: projects.filter((p) => p.status === "ACTIVE").length
+        },
+        childGoalResults: []
       };
     }
   };
@@ -466,24 +475,31 @@ export function createApplicationContainer(
     },
 
     calculateActionCompletion(input: unknown) {
-      const typed = (input ?? {}) as { goalId?: string; actions?: Array<{ status?: string; archived?: boolean }> };
-      const actions = (typed.actions ?? []).filter((action) => !action.archived);
+      const typed = (input ?? {}) as {
+        goalId?: string;
+        actions?: Array<{ status?: string; archived?: boolean; archivedAt?: string | null }>;
+      };
+      const actions = (typed.actions ?? []).filter(
+        (action) => !action.archived && !action.archivedAt && action.status !== "CANCELLED"
+      );
       const total = actions.length;
       const completed = actions.filter((action) => action.status === "COMPLETED").length;
       return {
-        goalId: typed.goalId ?? "", totalActions: total, completedActions: completed,
+        goalId: typed.goalId ?? "",
+        totalActions: total,
+        completedActions: completed,
         incompleteActions: total - completed,
         completionValue: total ? (completed / total) * 100 : null,
-        calculationStatus: total ? "CALCULATED" as const : "NOT_APPLICABLE" as const,
-        calculationContext: { rule: "completed active Actions / total active Actions", metric: "ACTION_COMPLETION" }
+        calculationStatus: total ? ("CALCULATED" as const) : ("NOT_APPLICABLE" as const),
+        calculationContext: {
+          rule: "completed active Actions / total active Actions",
+          metric: "ACTION_COMPLETION"
+        }
       };
     },
 
     calculateGoal(input: unknown) {
-      const typed = (input ?? {}) as {
-        goalId?: string;
-      };
-
+      const typed = (input ?? {}) as { goalId?: string };
       return {
         goalId: typed.goalId ?? "",
         progressValue: null,
@@ -516,36 +532,42 @@ export function createApplicationContainer(
     }
   };
 
-  const progressService = new ProgressService(
-    progressSources,
-    progressRules
-  );
+  const progressService = new ProgressService(progressSources, progressRules);
 
   const measurementService = new MeasurementService(
     measurementRepo,
     {
       async assertCanAccessGoal(user, goalId) {
         const result = await goalService.getGoal(user, goalId);
-        if (!result.success) throw new MeasurementError("MEASUREMENT_ACCESS_DENIED", "Goal is not accessible.");
+        if (!result.success) {
+          throw new MeasurementError("MEASUREMENT_ACCESS_DENIED", "Goal is not accessible.");
+        }
       }
     },
-    new MVPMeasurementRules(),
+    new MVPMeasurementRules()
   );
 
   const aiConfig = config.ai ?? {};
   const aiService = new AIOrchestrationService(
     new GoalDiscoveryContextReader(),
-    aiConfig.provider ?? new GeminiAIProvider(aiConfig.apiKey, aiConfig.model, aiConfig.timeoutMs),
+    aiConfig.provider ??
+      new GeminiAIProvider(aiConfig.apiKey, aiConfig.model, aiConfig.timeoutMs),
     new GoalDiscoveryOutputValidator(18),
     new SqliteAIProposalRepository(connection),
-    new GoalProposalDomainApplier({ goalService, milestoneService, actionService, measurementService }),
+    new GoalProposalDomainApplier({
+      workspaceService,
+      goalService,
+      milestoneService,
+      actionService,
+      measurementService
+    }),
     {
       validation: { maxInputLength: 4000, maxContextBytes: 12000, maxProposalItems: 18 },
       now: () => new Date().toISOString(),
       createProposalId: randomUUID,
-      proposalPersistenceEnabled: true,
+      proposalPersistenceEnabled: true
     },
-    new AIUsageLimiter(connection, aiConfig.perUserDaily ?? 12, aiConfig.globalDaily ?? 90),
+    new AIUsageLimiter(connection, aiConfig.perUserDaily ?? 12, aiConfig.globalDaily ?? 90)
   );
 
   return {

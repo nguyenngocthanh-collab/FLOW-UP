@@ -1,13 +1,15 @@
 import { useEffect, useState } from 'react';
 import { Button } from '../../components/ui/Button';
 import { api } from '../../lib/api';
-import { formatDateLabel, messageOf } from '../../lib/format';
+import { formatDateLabel, messageOf, todayISO } from '../../lib/format';
 import type {
   Action,
   Execution,
   Goal,
   Measurement,
   MeasurementRecord,
+  Milestone,
+  Project,
   ProgressSummary,
   Schedule,
 } from '../../types/domain';
@@ -15,12 +17,15 @@ import './review.css';
 
 interface GoalReviewPageProps {
   goals: Goal[];
+  projects: Project[];
   initialGoalId: string | null;
 }
 
-export function GoalReviewPage({ goals, initialGoalId }: GoalReviewPageProps) {
+export function GoalReviewPage({ goals, projects, initialGoalId }: GoalReviewPageProps) {
   const [goalId, setGoalId] = useState(initialGoalId ?? goals[0]?.id ?? '');
   const [refresh, setRefresh] = useState(0);
+  const [workspaceActions, setWorkspaceActions] = useState<Action[]>([]);
+  const [workspaceMilestones, setWorkspaceMilestones] = useState<Milestone[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [data, setData] = useState<{
@@ -30,6 +35,23 @@ export function GoalReviewPage({ goals, initialGoalId }: GoalReviewPageProps) {
     measurements: { measurement: Measurement; history: MeasurementRecord[] }[];
     schedules: Schedule[];
   } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([api.allActions(), api.allMilestones()])
+      .then(([actions, milestones]) => {
+        if (!active) return;
+        setWorkspaceActions(actions.filter((action) => !action.archivedAt));
+        setWorkspaceMilestones(milestones);
+      })
+      .catch(() => {
+        if (active) {
+          setWorkspaceActions([]);
+          setWorkspaceMilestones([]);
+        }
+      });
+    return () => { active = false; };
+  }, [refresh]);
 
   useEffect(() => {
     if (!goalId && goals.length) setGoalId(initialGoalId ?? goals[0].id);
@@ -48,11 +70,13 @@ export function GoalReviewPage({ goals, initialGoalId }: GoalReviewPageProps) {
     const dateOnly = (date: Date) => date.toISOString().slice(0, 10);
     Promise.all([
       api.progress(goalId),
-      api.actions(goalId),
+      api.allActions(),
       api.measurements(goalId),
       api.schedules(dateOnly(start), dateOnly(end)),
     ])
-      .then(async ([progress, actions, measurements, schedules]) => {
+      .then(async ([progress, workspaceActions, measurements, schedules]) => {
+        const projectIds = new Set(projects.filter((project) => project.goalId === goalId).map((project) => project.id));
+        const actions = workspaceActions.filter((action) => action.goalId === goalId || (action.projectId !== null && projectIds.has(action.projectId)));
         const [executionEntries, measurementEntries] = await Promise.all([
           Promise.all(
             actions
@@ -98,9 +122,26 @@ export function GoalReviewPage({ goals, initialGoalId }: GoalReviewPageProps) {
     return () => {
       active = false;
     };
-  }, [goalId, refresh]);
+  }, [goalId, refresh, projects]);
 
   const selectedGoal = goals.find((goal) => goal.id === goalId);
+  const weekStart = new Date(`${todayISO()}T00:00:00`);
+  weekStart.setDate(weekStart.getDate() - 6);
+  const completedThisWeek = workspaceActions.filter((action) =>
+    action.status === 'COMPLETED' && action.completedAt !== null &&
+    new Date(action.completedAt) >= weekStart,
+  ).length;
+  const overdueActions = workspaceActions.filter((action) =>
+    action.status !== 'COMPLETED' && action.status !== 'CANCELLED' &&
+    action.dueDate !== null && action.dueDate < todayISO(),
+  ).length;
+  const milestonesThisWeek = workspaceMilestones.filter((milestone) =>
+    milestone.status === 'COMPLETED' && milestone.completedAt !== null &&
+    new Date(milestone.completedAt) >= weekStart,
+  ).length;
+  const standaloneWork = workspaceActions.filter((action) =>
+    !action.projectId && !action.goalId && action.status !== 'COMPLETED' && action.status !== 'CANCELLED',
+  ).length;
 
   return (
     <div className="review-page">
@@ -128,6 +169,14 @@ export function GoalReviewPage({ goals, initialGoalId }: GoalReviewPageProps) {
           {loading ? 'Updating…' : 'Refresh evidence'}
         </Button>
       </div>
+      <section className="review-page__summary" aria-label="Workspace weekly review">
+        <article className="panel review-stat"><span>COMPLETED THIS WEEK</span><strong>{completedThisWeek}</strong><small>Actions with a recorded completion date</small></article>
+        <article className="panel review-stat"><span>OVERDUE ACTIONS</span><strong>{overdueActions}</strong><small>Open work past its due date</small></article>
+        <article className="panel review-stat"><span>MILESTONES ACHIEVED</span><strong>{milestonesThisWeek}</strong><small>Checkpoints completed this week</small></article>
+        <article className="panel review-stat"><span>OPEN STANDALONE TASKS</span><strong>{standaloneWork}</strong><small>Obligations without a Goal or Project</small></article>
+        <article className="panel review-stat"><span>ACTIVE PROJECTS</span><strong>{projects.filter((project) => project.status === 'ACTIVE').length}</strong><small>{projects.filter((project) => project.status === 'COMPLETED').length} completed</small></article>
+        <article className="panel review-stat"><span>OPEN WORKLOAD</span><strong>{workspaceActions.filter((action) => action.status === 'TODO' || action.status === 'IN_PROGRESS').length}</strong><small>Actions to do or in progress</small></article>
+      </section>
       {!goals.length ? (
         <section className="panel">
           <h2>No Goals to review</h2>
@@ -171,8 +220,8 @@ export function GoalReviewPage({ goals, initialGoalId }: GoalReviewPageProps) {
               <article className="panel review-stat">
                 <span>ACTIONS COMPLETE</span>
                 <strong>
-                  {data.progress.actionCompletion?.totalActions
-                    ? `${data.progress.actionCompletion.completedActions} / ${data.progress.actionCompletion.totalActions}`
+                  {data.actions.length
+                    ? `${data.actions.filter((action) => action.status === 'COMPLETED').length} / ${data.actions.length}`
                     : 'No active Actions'}
                 </strong>
                 <small>Completed work, separate from Goal outcome</small>
@@ -214,6 +263,7 @@ export function GoalReviewPage({ goals, initialGoalId }: GoalReviewPageProps) {
                           <strong>{action.title}</strong>
                           <small>
                             {action.status.replaceAll('_', ' ').toLowerCase()}
+                            {action.projectId ? ` · ${projects.find((project) => project.id === action.projectId)?.name ?? 'Project'}` : ' · Direct Goal Action'}
                             {scheduled.length
                               ? ` · ${scheduled.length} planned session${scheduled.length === 1 ? '' : 's'}`
                               : ''}

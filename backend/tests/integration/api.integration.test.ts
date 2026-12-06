@@ -339,20 +339,19 @@ describe("FLOW-UP Backend API Integration Tests", () => {
     expect(projects.status).toBe(404);
   });
 
-  // FLOW 4: Create and retrieve Goal & hierarchy
+  // FLOW 4: Create and retrieve Goal & Goal-Project relationship (without nested Child Goals)
   let createdGoalId: string;
-  let childGoalId: string;
   let testProjectId: string;
   let measurementId: string;
 
-  it("Flow 4: Create and retrieve Goal and Goal hierarchy", async () => {
+  it("Flow 4: Create and retrieve top-level Goal, link Project to Goal, and reject nested Goals", async () => {
     const projListRes = await request("GET", "/api/projects", {
       headers: { Authorization: `Bearer ${userA.token}` }
     });
     const projList = await projListRes.json<{ success: boolean; data: Array<{ id: string }> }>();
     testProjectId = projList.data[0].id;
 
-    // 1. Create Parent Goal
+    // 1. Create Top-level Goal with priorityTier & timeAllocationWeight
     const createGoalRes = await request("POST", "/api/goals", {
       headers: {
         Authorization: `Bearer ${userA.token}`,
@@ -362,64 +361,57 @@ describe("FLOW-UP Backend API Integration Tests", () => {
         title: "Achieve IELTS Band 8.0",
         description: "Focus on Writing & Speaking",
         targetDate: "2026-12-31",
-        projectId: testProjectId
+        priorityTier: "TIER_1",
+        timeAllocationWeight: 60
       })
     });
     expect(createGoalRes.status).toBe(201);
     const goalData = await createGoalRes.json<{
       success: boolean;
-      data: { id: string; title: string; parentGoalId: string | null; projectId: string };
+      data: { id: string; title: string; priorityTier: string; timeAllocationWeight: number };
     }>();
     expect(goalData.success).toBe(true);
     expect(goalData.data.title).toBe("Achieve IELTS Band 8.0");
-    expect(goalData.data.parentGoalId).toBeNull();
+    expect(goalData.data.priorityTier).toBe("TIER_1");
+    expect(goalData.data.timeAllocationWeight).toBe(60);
     createdGoalId = goalData.data.id;
 
-    // 2. Retrieve Goal by ID
+    // 2. Reject nesting a Goal inside another Goal or Project
+    const nestedRes = await request("POST", "/api/goals", {
+      headers: {
+        Authorization: `Bearer ${userA.token}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        title: "Nested Goal",
+        parentGoalId: createdGoalId
+      })
+    });
+    expect(nestedRes.status).toBe(400);
+
+    // 3. Associate Project with Goal (Goal 0..1 -> Projects 0..N)
+    const linkProjRes = await request("PATCH", `/api/projects/${testProjectId}`, {
+      headers: {
+        Authorization: `Bearer ${userA.token}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({ goalId: createdGoalId })
+    });
+    expect(linkProjRes.status).toBe(200);
+    const linkedProj = await linkProjRes.json<{ data: { id: string; goalId: string } }>();
+    expect(linkedProj.data.goalId).toBe(createdGoalId);
+
+    // 4. Retrieve Goal by ID
     const getGoalRes = await request("GET", `/api/goals/${createdGoalId}`, {
       headers: { Authorization: `Bearer ${userA.token}` }
     });
     expect(getGoalRes.status).toBe(200);
     const getGoalData = await getGoalRes.json<{ success: boolean; data: { id: string } }>();
     expect(getGoalData.data.id).toBe(createdGoalId);
-
-    // 3. Add Child Goal
-    const addChildRes = await request("POST", `/api/goals/${createdGoalId}/children`, {
-      headers: {
-        Authorization: `Bearer ${userA.token}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        title: "Writing Sub-score 7.5",
-        targetDate: "2026-11-30"
-      })
-    });
-    expect(addChildRes.status).toBe(201);
-    const childData = await addChildRes.json<{
-      success: boolean;
-      data: { id: string; parentGoalId: string; projectId: string };
-    }>();
-    expect(childData.success).toBe(true);
-    expect(childData.data.parentGoalId).toBe(createdGoalId);
-    childGoalId = childData.data.id;
-
-    // 4. Retrieve Goal hierarchy tree
-    const hierarchyRes = await request("GET", "/api/goals/hierarchy", {
-      headers: { Authorization: `Bearer ${userA.token}` }
-    });
-    expect(hierarchyRes.status).toBe(200);
-    const hierarchyData = await hierarchyRes.json<{
-      success: boolean;
-      data: Array<{ goal: { id: string; title: string }; children: Array<{ goal: { id: string } }> }>;
-    }>();
-    expect(hierarchyData.success).toBe(true);
-    const parentNode = hierarchyData.data.find((node) => node.goal.id === createdGoalId);
-    expect(parentNode).toBeDefined();
-    expect(parentNode!.children.some((c) => c.goal.id === childGoalId)).toBe(true);
   });
 
-  // FLOW 5: Create Milestone and Action under correct Goal
-  it("Flow 5: Create Milestone and Action belonging to the Goal, execute Action, and check Progress", async () => {
+  // FLOW 5: Create Milestone and Action under Goal/Project, execute Action, and check Progress
+  it("Flow 5: Create Milestone and Action, execute Action, schedule, and check Progress", async () => {
     // 1. Create Milestone under Goal
     const createMsRes = await request("POST", "/api/milestones", {
       headers: {
@@ -435,10 +427,11 @@ describe("FLOW-UP Backend API Integration Tests", () => {
     expect(createMsRes.status).toBe(201);
     const msData = await createMsRes.json<{
       success: boolean;
-      data: { id: string; goalId: string; status: string; completedAt: string | null };
+      data: { id: string; goalId: string; projectId: string | null; status: string; completedAt: string | null };
     }>();
     expect(msData.success).toBe(true);
     expect(msData.data.goalId).toBe(createdGoalId);
+    expect(msData.data.projectId).toBeNull();
     expect(msData.data.status).toBe("PENDING");
 
     const milestoneId = msData.data.id;
@@ -451,15 +444,27 @@ describe("FLOW-UP Backend API Integration Tests", () => {
     const listMsData = await listMsRes.json<{ success: boolean; data: Array<{ id: string }> }>();
     expect(listMsData.data.some((m) => m.id === milestoneId)).toBe(true);
 
-    // 2. Create Action under Goal and Milestone
+    // 2. Create Action under Project (and verify dual Project+Goal is rejected)
+    const dualParentActRes = await request("POST", "/api/actions", {
+      headers: {
+        Authorization: `Bearer ${userA.token}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        projectId: testProjectId,
+        goalId: createdGoalId,
+        title: "Invalid dual parent"
+      })
+    });
+    expect(dualParentActRes.status).toBe(400);
+
     const createActRes = await request("POST", "/api/actions", {
       headers: {
         Authorization: `Bearer ${userA.token}`,
         "Content-Type": "application/json"
       },
       body: JSON.stringify({
-        goalId: createdGoalId,
-        milestoneId,
+        projectId: testProjectId,
         title: "Write Task 2 Essay: Climate Change",
         description: "Draft 250 words and self-evaluate"
       })
@@ -467,11 +472,11 @@ describe("FLOW-UP Backend API Integration Tests", () => {
     expect(createActRes.status).toBe(201);
     const actData = await createActRes.json<{
       success: boolean;
-      data: { id: string; goalId: string; milestoneId: string; status: string };
+      data: { id: string; projectId: string; goalId: string | null; status: string };
     }>();
     expect(actData.success).toBe(true);
-    expect(actData.data.goalId).toBe(createdGoalId);
-    expect(actData.data.milestoneId).toBe(milestoneId);
+    expect(actData.data.projectId).toBe(testProjectId);
+    expect(actData.data.goalId).toBeNull();
     expect(actData.data.status).toBe("TODO");
 
     const actionId = actData.data.id;
@@ -864,7 +869,7 @@ describe("FLOW-UP Backend API Integration Tests", () => {
         return { content: { summary: "A small starter plan", items: [
           { id: "root", type: "GOAL", title: "Learn conversational Spanish", description: "", targetDate: null, parentItemId: null, rationale: "Desired outcome" },
           { id: "checkpoint", type: "MILESTONE", title: "Complete beginner lessons", description: "", targetDate: null, parentItemId: "root", rationale: "First checkpoint" },
-          { id: "practice", type: "ACTION", title: "Practice vocabulary for 15 minutes", description: "", targetDate: null, parentItemId: "checkpoint", rationale: "A manageable first step" },
+          { id: "practice", type: "ACTION", title: "Practice vocabulary for 15 minutes", description: "", targetDate: null, parentItemId: "root", rationale: "A manageable first step" },
           { id: "minutes", type: "MEASUREMENT", title: "Weekly practice time", description: "Record practice time each week.", targetDate: null, parentItemId: "root", rationale: "A measurable signal", valueType: "NUMBER", unit: "minutes", targetValue: null },
         ] } };
       },
@@ -898,8 +903,8 @@ describe("FLOW-UP Backend API Integration Tests", () => {
         const milestone = (await milestones.json<{ data: { id: string; title: string }[] }>()).data[0];
         expect(milestone.title).toBe("Complete beginner lessons");
         const actions = await invoke(second, "GET", `/api/goals/${goal.id}/actions`);
-        expect((await actions.json<{ data: { title: string; milestoneId: string }[] }>()).data[0]).toMatchObject({
-          title: "Practice vocabulary for 15 minutes", milestoneId: milestone.id,
+        expect((await actions.json<{ data: { title: string; goalId: string }[] }>()).data[0]).toMatchObject({
+          title: "Practice vocabulary for 15 minutes", goalId: goal.id,
         });
         const measurements = await invoke(second, "GET", `/api/goals/${goal.id}/measurements`);
         expect((await measurements.json<{ data: { label: string; unit: string }[] }>()).data[0]).toMatchObject({ label: "Weekly practice time", unit: "minutes" });
@@ -912,5 +917,163 @@ describe("FLOW-UP Backend API Integration Tests", () => {
       if (first) await first.close();
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
+  });
+
+  it("Scenario A & B & C & D: Competing Goals, Independent Exam Project, Standalone Actions, and Deletion Safety", async () => {
+    const headers = { Authorization: `Bearer ${userA.token}`, "Content-Type": "application/json" };
+
+    // Scenario A: Competing Goals (Startup founder 20% Tier 2 vs Financial security 80% Tier 1)
+    const founderRes = await request("POST", "/api/goals", {
+      headers,
+      body: JSON.stringify({
+        title: "Become a startup founder",
+        priorityTier: "TIER_2",
+        timeAllocationWeight: 20,
+        category: "Startup"
+      })
+    });
+    expect(founderRes.status).toBe(201);
+    const founderGoal = (await founderRes.json<{ data: { id: string } }>()).data;
+
+    const securityRes = await request("POST", "/api/goals", {
+      headers,
+      body: JSON.stringify({
+        title: "Build financial security",
+        priorityTier: "TIER_1",
+        timeAllocationWeight: 80,
+        category: "Career"
+      })
+    });
+    expect(securityRes.status).toBe(201);
+    const securityGoal = (await securityRes.json<{ data: { id: string } }>()).data;
+
+    const mvpProjRes = await request("POST", "/api/projects", {
+      headers,
+      body: JSON.stringify({ name: "Build MVP", goalId: founderGoal.id })
+    });
+    expect(mvpProjRes.status).toBe(201);
+    const mvpProj = (await mvpProjRes.json<{ data: { id: string; goalId: string } }>()).data;
+
+    const portfolioProjRes = await request("POST", "/api/projects", {
+      headers,
+      body: JSON.stringify({ name: "Build technical portfolio", goalId: securityGoal.id })
+    });
+    expect(portfolioProjRes.status).toBe(201);
+    const portfolioProj = (await portfolioProjRes.json<{ data: { id: string; goalId: string } }>()).data;
+
+    expect(mvpProj.goalId).toBe(founderGoal.id);
+    expect(portfolioProj.goalId).toBe(securityGoal.id);
+
+    // Direct recurring Goal Action
+    const recurringRes = await request("POST", "/api/actions", {
+      headers,
+      body: JSON.stringify({
+        goalId: securityGoal.id,
+        title: "Practice Python 30 mins",
+        recurrenceRule: "DAILY"
+      })
+    });
+    expect(recurringRes.status).toBe(201);
+
+    // Project Milestone
+    const projMsRes = await request("POST", "/api/milestones", {
+      headers,
+      body: JSON.stringify({
+        projectId: mvpProj.id,
+        title: "MVP usable",
+        completionCriteria: "Core loop deployed"
+      })
+    });
+    expect(projMsRes.status).toBe(201);
+    const projMs = (await projMsRes.json<{ data: { id: string; projectId: string; goalId: null } }>()).data;
+    expect(projMs.projectId).toBe(mvpProj.id);
+    expect(projMs.goalId).toBeNull();
+
+    // Scenario B: Independent Examination Project (no Goal required)
+    const examProjRes = await request("POST", "/api/projects", {
+      headers,
+      body: JSON.stringify({
+        name: "Prepare for Database Examination",
+        deadline: "2026-12-20"
+      })
+    });
+    expect(examProjRes.status).toBe(201);
+    const examProj = (await examProjRes.json<{ data: { id: string; goalId: null } }>()).data;
+    expect(examProj.goalId).toBeNull();
+
+    const examActRes = await request("POST", "/api/actions", {
+      headers,
+      body: JSON.stringify({
+        projectId: examProj.id,
+        title: "Review database normalization",
+        dueDate: "2026-12-18",
+        scheduledDate: "2026-12-17",
+        estimatedDurationMinutes: 45,
+        priority: "HIGH"
+      })
+    });
+    expect(examActRes.status).toBe(201);
+    const examAct = (await examActRes.json<{ data: { id: string } }>()).data;
+
+    // Schedule independent project action in Planning
+    const examScheduleRes = await request("POST", "/api/planning/schedules", {
+      headers,
+      body: JSON.stringify({
+        actionId: examAct.id,
+        startAt: "2026-12-17T14:00:00.000Z",
+        endAt: "2026-12-17T15:00:00.000Z"
+      })
+    });
+    expect(examScheduleRes.status).toBe(201);
+
+    // Scenario C: Standalone Action -> move to Project -> move back to standalone
+    const standaloneRes = await request("POST", "/api/actions", {
+      headers,
+      body: JSON.stringify({ title: "Buy network cable" })
+    });
+    expect(standaloneRes.status).toBe(201);
+    const standalone = (await standaloneRes.json<{ data: { id: string; projectId: null; goalId: null } }>()).data;
+    expect(standalone.projectId).toBeNull();
+    expect(standalone.goalId).toBeNull();
+
+    // Move standalone -> project
+    const moveToProjRes = await request("PATCH", `/api/actions/${standalone.id}`, {
+      headers,
+      body: JSON.stringify({ projectId: examProj.id })
+    });
+    expect(moveToProjRes.status).toBe(200);
+    expect((await moveToProjRes.json<{ data: { projectId: string; goalId: null } }>()).data).toMatchObject({
+      projectId: examProj.id,
+      goalId: null
+    });
+
+    // Move project action -> direct Goal action (clears projectId automatically)
+    const moveToGoalRes = await request("PATCH", `/api/actions/${standalone.id}`, {
+      headers,
+      body: JSON.stringify({ goalId: founderGoal.id })
+    });
+    expect(moveToGoalRes.status).toBe(200);
+    expect((await moveToGoalRes.json<{ data: { projectId: null; goalId: string } }>()).data).toMatchObject({
+      projectId: null,
+      goalId: founderGoal.id
+    });
+
+    // Move back to standalone
+    const moveToStandaloneRes = await request("PATCH", `/api/actions/${standalone.id}`, {
+      headers,
+      body: JSON.stringify({ projectId: null, goalId: null })
+    });
+    expect(moveToStandaloneRes.status).toBe(200);
+    expect((await moveToStandaloneRes.json<{ data: { projectId: null; goalId: null } }>()).data).toMatchObject({
+      projectId: null,
+      goalId: null
+    });
+
+    // Scenario D: Deleting Goal preserves its Projects as independent (does not silently destroy them)
+    const deleteFounderRes = await request("DELETE", `/api/goals/${founderGoal.id}`, { headers });
+    expect(deleteFounderRes.status).toBe(200);
+    const detachedMvpRes = await request("GET", `/api/projects/${mvpProj.id}`, { headers });
+    expect(detachedMvpRes.status).toBe(200);
+    expect((await detachedMvpRes.json<{ data: { goalId: null } }>()).data.goalId).toBeNull();
   });
 });

@@ -1,5 +1,6 @@
 import type {
   CreateProjectInput,
+  ListProjectsFilter,
   Project,
   UpdateProjectInput,
   Workspace
@@ -7,9 +8,6 @@ import type {
 
 /**
  * D01 persistence boundary.
- *
- * getOrCreatePersonalWorkspace MUST be atomic and return a deterministic existing
- * personal workspace or create one when the owner has no workspace yet.
  */
 export interface WorkspaceRepository {
   getOrCreatePersonalWorkspace(userId: string): Promise<Workspace>;
@@ -25,19 +23,23 @@ export interface WorkspaceRepository {
   ): Promise<Project>;
 
   findProjectById(projectId: string): Promise<Project | null>;
-  listProjectsByWorkspaceId(workspaceId: string): Promise<Project[]>;
+  listProjectsByWorkspaceId(
+    workspaceId: string,
+    filter?: ListProjectsFilter
+  ): Promise<Project[]>;
 
   updateProject(
     projectId: string,
     input: UpdateProjectInput
   ): Promise<Project>;
+
+  deleteProject(projectId: string): Promise<boolean>;
 }
 
 /**
- * B03 read-only boundary. B02 must not own or mutate Goal entities.
- * Return null from the service overview when B03 has not been connected yet.
+ * B03 read-only boundary for Workspace overview & Project -> Goal verification.
  */
 export interface GoalSummaryReader {
-  getIndependentGoalCount(workspaceId: string): Promise<number>;
-  getProjectGoalCount(projectId: string): Promise<number>;
+  getGoalCount(workspaceId: string): Promise<number>;
+  validateGoalInWorkspace(workspaceId: string, goalId: string): Promise<boolean>;
 }

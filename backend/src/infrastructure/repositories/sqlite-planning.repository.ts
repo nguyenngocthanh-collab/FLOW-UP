@@ -207,8 +207,7 @@ export class SqlitePlanningRepository implements PlanningRepository {
       `SELECT DISTINCT s.id, s.action_id, s.daily_plan_id, s.start_at, s.end_at, s.created_at, s.updated_at
        FROM schedules s
        JOIN actions a ON s.action_id = a.id
-       JOIN goals g ON a.goal_id = g.id
-       JOIN workspaces w ON g.workspace_id = w.id
+       JOIN workspaces w ON a.workspace_id = w.id
        WHERE w.user_id = ?
          AND (? IS NULL OR w.id = ?)
          AND julianday(s.start_at) <= julianday(?)
@@ -229,8 +228,7 @@ export class SqlitePlanningRepository implements PlanningRepository {
       `SELECT DISTINCT s.id, s.action_id, s.daily_plan_id, s.start_at, s.end_at, s.created_at, s.updated_at
        FROM schedules s
        JOIN actions a ON s.action_id = a.id
-       JOIN goals g ON a.goal_id = g.id
-       JOIN workspaces w ON g.workspace_id = w.id
+       JOIN workspaces w ON a.workspace_id = w.id
        WHERE w.user_id = ?
          AND julianday(s.start_at) < julianday(?)
          AND julianday(s.end_at) > julianday(?)

@@ -1,7 +1,6 @@
 import {
   useCallback,
   useEffect,
-  useMemo,
   useState,
   type FormEvent,
 } from 'react';
@@ -30,10 +29,8 @@ import {
 import { messageOf, todayISO } from '../lib/format';
 import type {
   Action,
-  ActionStatus,
   Execution,
   Goal,
-  GoalNode,
   Measurement,
   MeasurementRecord,
   Milestone,
@@ -59,14 +56,11 @@ export function App() {
   const [baseDataLoaded, setBaseDataLoaded] = useState(false);
   const [projects, setProjects] = useState<Project[]>([]);
   const [goals, setGoals] = useState<Goal[]>([]);
-  const [hierarchy, setHierarchy] = useState<GoalNode[]>([]);
   const [page, setPage] = useState<Page>('workspaces');
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
   const [selectedGoal, setSelectedGoal] = useState<Goal | null>(null);
   const [milestones, setMilestones] = useState<Milestone[]>([]);
   const [actions, setActions] = useState<Action[]>([]);
-  const [editingMilestone, setEditingMilestone] = useState<string | null>(null);
-  const [editingAction, setEditingAction] = useState<string | null>(null);
   const [availableActions, setAvailableActions] = useState<Action[]>([]);
   const [actionsLoaded, setActionsLoaded] = useState(false);
   const [actionsLoadError, setActionsLoadError] = useState(false);
@@ -99,6 +93,7 @@ export function App() {
   const [busy, setBusy] = useState(false);
   const [booting, setBooting] = useState(Boolean(getStoredToken()));
   const [modal, setModal] = useState<ModalType>(null);
+  const [creationParent, setCreationParent] = useState<{ goalId?: string | null; projectId?: string | null }>({});
   const [executionAction, setExecutionAction] = useState<Action | null>(null);
   const [executionData, setExecutionData] = useState<Execution | null>(null);
   const [planningDate] = useState(todayISO());
@@ -127,19 +122,19 @@ export function App() {
         setWorkspace(null);
         setProjects([]);
         setGoals([]);
-        setHierarchy([]);
         return null;
       }
       throw error;
     }
     setWorkspace(overview.workspace);
     setProjects(overview.projects);
-    const [nextGoals, nextHierarchy] = await Promise.all([
-      api.goals(),
-      api.hierarchy(),
+    const [nextGoals, nextActions, nextMilestones] = await Promise.all([
+      api.goals(), api.allActions(), api.allMilestones(),
     ]);
     setGoals(nextGoals);
-    setHierarchy(nextHierarchy);
+    setActions(nextActions);
+    setAvailableActions(nextActions);
+    setMilestones(nextMilestones);
     setBaseDataLoaded(true);
     setSelectedProject((current) =>
       current
@@ -219,14 +214,8 @@ export function App() {
     let active = true;
     (async () => {
       try {
-        const [nextMilestones, nextActions, nextProgress] = await Promise.all([
-          api.milestones(selectedGoal.id),
-          api.actions(selectedGoal.id),
-          api.progress(selectedGoal.id),
-        ]);
+        const nextProgress = await api.progress(selectedGoal.id);
         if (active) {
-          setMilestones(nextMilestones);
-          setActions(nextActions);
           setProgress(nextProgress);
         }
       } catch (error) {
@@ -236,7 +225,7 @@ export function App() {
     return () => {
       active = false;
     };
-  }, [user, selectedGoal, actionRefresh, handleError]);
+  }, [user, selectedGoal, handleError]);
 
   useEffect(() => {
     if (!user || !selectedGoal) {
@@ -261,8 +250,21 @@ export function App() {
           ),
         );
         if (active) {
-          setMeasurements(next);
-          setMeasurementHistory(Object.fromEntries(histories));
+          setMeasurements((current) => {
+            const ids = new Set(next.map((item) => item.id));
+            return [...next, ...current.filter((item) => !ids.has(item.id))];
+          });
+          setMeasurementHistory((current) => {
+            const incoming = Object.fromEntries(histories);
+            return Object.fromEntries(
+              Object.entries({ ...current, ...incoming }).map(([id, entries]) => [
+                id,
+                [...(entries ?? []), ...(current[id] ?? []).filter(
+                  (record) => !(entries ?? []).some((entry) => entry.id === record.id),
+                )],
+              ]),
+            );
+          });
           setMeasurementLoadState('READY');
         }
       } catch (error) {
@@ -313,19 +315,14 @@ export function App() {
       setActionsLoadError(false);
       return;
     }
-    if (goals.length === 0) {
-      setAvailableActions([]);
-      setActionsLoaded(true);
-      setActionsLoadError(false);
-      return;
-    }
     let active = true;
     setActionsLoaded(false);
     setActionsLoadError(false);
-    Promise.all(goals.map((goal) => api.actions(goal.id)))
-      .then((lists) => {
+    api.allActions()
+      .then((list) => {
         if (active) {
-          setAvailableActions(lists.flat());
+          setAvailableActions(list);
+          setActions(list);
           setActionsLoaded(true);
         }
       })
@@ -339,17 +336,9 @@ export function App() {
     return () => {
       active = false;
     };
-  }, [page, user, goals, actionRefresh, handleError]);
+  }, [page, user, actionRefresh, handleError]);
 
-  const displayedGoals = selectedProject
-    ? goals.filter((goal) => goal.projectId === selectedProject.id)
-    : goals;
-  const visibleHierarchy = useMemo(() => {
-    if (!selectedProject) return hierarchy;
-    return hierarchy.filter(
-      (node) => node.goal.projectId === selectedProject.id,
-    );
-  }, [hierarchy, selectedProject]);
+  const displayedGoals = goals;
   const nextAction =
     availableActions.find((action) => action.status === 'IN_PROGRESS') ??
     availableActions.find((action) => action.status === 'TODO');
@@ -402,7 +391,6 @@ export function App() {
         setWorkspace(null);
         setProjects([]);
         setGoals([]);
-        setHierarchy([]);
         setSelectedProject(null);
         setSelectedGoal(null);
         setAvailableActions([]);
@@ -444,6 +432,10 @@ export function App() {
       const project = await api.createProject({
         name: String(data.get('name')).trim(),
         description: String(data.get('description')).trim() || undefined,
+        goalId: String(data.get('goalId') || '') || null,
+        startDate: String(data.get('startDate') || '') || null,
+        deadline: String(data.get('deadline') || '') || null,
+        status: String(data.get('status') || 'ACTIVE') as Project['status'],
       });
       await loadBase();
       setSelectedProject(project);
@@ -457,29 +449,29 @@ export function App() {
     }
   }
 
-  async function submitGoal(event: FormEvent<HTMLFormElement>, child = false) {
+  async function submitGoal(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     const body = {
       title: String(data.get('title')).trim(),
       description: String(data.get('description')).trim() || undefined,
       targetDate: String(data.get('targetDate')) || null,
+      category: String(data.get('category')).trim() || null,
+      successCriteria: String(data.get('successCriteria')).trim() || null,
+      priorityTier: String(data.get('priorityTier') || 'TIER_1') as Goal['priorityTier'],
+      timeAllocationWeight: String(data.get('timeAllocationWeight') || '')
+        ? Number(data.get('timeAllocationWeight'))
+        : null,
     };
     setBusy(true);
     try {
-      const result =
-        child && selectedGoal
-          ? await api.createChildGoal(selectedGoal.id, body)
-          : await api.createGoal({
-              ...body,
-              projectId: selectedProject?.id ?? null,
-            });
+      const result = await api.createGoal({ ...body });
       await loadBase();
       setSelectedGoal(result);
       setModal(null);
       notify({
         kind: 'success',
-        text: child ? 'Child goal created.' : 'Goal created.',
+        text: 'Goal created.',
       });
     } catch (error) {
       handleError(error);
@@ -490,14 +482,16 @@ export function App() {
 
   async function submitMilestone(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selectedGoal) return;
     const data = new FormData(event.currentTarget);
+    const [parentType, parentId] = String(data.get('parentRef') || '').split(':');
+    if (!parentType || !parentId) return;
     setBusy(true);
     try {
       const created = await api.createMilestone({
-        goalId: selectedGoal.id,
+        ...(parentType === 'goal' ? { goalId: parentId } : { projectId: parentId }),
         title: String(data.get('title')).trim(),
         description: String(data.get('description')).trim() || undefined,
+        completionCriteria: String(data.get('completionCriteria')).trim() || null,
         targetDate: String(data.get('targetDate')) || null,
       });
       setMilestones((items) => [...items, created]);
@@ -512,18 +506,23 @@ export function App() {
 
   async function submitAction(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selectedGoal) return;
     const data = new FormData(event.currentTarget);
-    const milestoneId = String(data.get('milestoneId') || '');
+    const parentRef = String(data.get('parentRef') || '');
+    const [parentType, parentId] = parentRef.split(':');
     setBusy(true);
     try {
-      const created = await api.createAction({
-        goalId: selectedGoal.id,
-        milestoneId: milestoneId || null,
+      await api.createAction({
+        ...(parentType === 'goal' ? { goalId: parentId } : {}),
+        ...(parentType === 'project' ? { projectId: parentId } : {}),
         title: String(data.get('title')).trim(),
         description: String(data.get('description')).trim() || undefined,
+        priority: String(data.get('priority') || 'MEDIUM') as Action['priority'],
+        dueDate: String(data.get('dueDate') || '') || null,
+        scheduledDate: String(data.get('scheduledDate') || '') || null,
+        estimatedDurationMinutes: Number(data.get('estimatedDurationMinutes')) || null,
+        recurrenceRule: String(data.get('recurrenceRule') || '') || null,
       });
-      setActions((items) => [...items, created]);
+      await loadBase();
       setModal(null);
       notify({ kind: 'success', text: 'Action added.' });
     } catch (error) {
@@ -599,46 +598,6 @@ export function App() {
     }
   }
 
-  async function saveMilestoneEdit(
-    event: FormEvent<HTMLFormElement>,
-    milestone: Milestone,
-  ) {
-    event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    try {
-      const updated = await api.updateMilestone(milestone.id, {
-        title: String(data.get('title')).trim(),
-        targetDate: String(data.get('targetDate') ?? '') || null,
-      });
-      setMilestones((items) =>
-        items.map((item) => (item.id === updated.id ? updated : item)),
-      );
-      setEditingMilestone(null);
-    } catch (error) {
-      handleError(error);
-    }
-  }
-
-  async function saveActionEdit(
-    event: FormEvent<HTMLFormElement>,
-    action: Action,
-  ) {
-    event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    try {
-      const updated = await api.updateAction(action.id, {
-        title: String(data.get('title')).trim(),
-        description: String(data.get('description') ?? '').trim() || null,
-      });
-      setActions((items) =>
-        items.map((item) => (item.id === updated.id ? updated : item)),
-      );
-      setEditingAction(null);
-    } catch (error) {
-      handleError(error);
-    }
-  }
-
   async function submitMeasurementEdit(
     event: FormEvent<HTMLFormElement>,
     measurement: Measurement,
@@ -676,20 +635,6 @@ export function App() {
     }
   }
 
-  async function updateAction(action: Action, status: ActionStatus) {
-    try {
-      const updated = await api.updateActionStatus(action.id, status);
-      setActions((items) =>
-        items.map((item) => (item.id === action.id ? updated : item)),
-      );
-      const summary = await api.progress(action.goalId);
-      setProgress(summary);
-      notify({ kind: 'success', text: 'Action status updated.' });
-    } catch (error) {
-      handleError(error);
-    }
-  }
-
   async function openExecution(action: Action) {
     setExecutionAction(action);
     setExecutionData(null);
@@ -722,18 +667,6 @@ export function App() {
       handleError(error);
     } finally {
       setBusy(false);
-    }
-  }
-
-  async function completeMilestone(milestone: Milestone) {
-    try {
-      const updated = await api.completeMilestone(milestone.id);
-      setMilestones((items) =>
-        items.map((item) => (item.id === updated.id ? updated : item)),
-      );
-      notify({ kind: 'success', text: 'Milestone completed.' });
-    } catch (error) {
-      handleError(error);
     }
   }
 
@@ -813,6 +746,7 @@ export function App() {
         {page === 'review' && (
           <GoalReviewPage
             goals={goals}
+            projects={projects}
             initialGoalId={selectedGoal?.id ?? null}
           />
         )}
@@ -836,11 +770,10 @@ export function App() {
               setPage('goals');
               setModal('goal');
             }}
-            onNewProject={() => setModal('project')}
+            onNewProject={() => { setCreationParent({}); setModal('project'); }}
             onOpenGoal={(goal) => {
               setSelectedProject(
-                projects.find((project) => project.id === goal.projectId) ??
-                  null,
+              null,
               );
               setSelectedGoal(goal);
               setPage('goals');
@@ -870,29 +803,25 @@ export function App() {
             goals={goals}
             onOpenProject={(project) => {
               setSelectedProject(project);
+              setSelectedGoal(null);
               setPage('goals');
             }}
-            onNewProject={() => setModal('project')}
+            onNewProject={() => { setCreationParent({}); setModal('project'); }}
           />
         )}
 
         {page === 'goals' && (
           <GoalWorkspace
             goals={displayedGoals}
-            hierarchy={visibleHierarchy}
             selectedGoal={selectedGoal}
             onSelectGoal={setSelectedGoal}
             projects={projects}
             selectedProject={selectedProject}
             onSelectProject={(project) => {
               setSelectedProject(project);
-              setSelectedGoal(null);
             }}
             milestones={milestones}
             actions={actions}
-            workspaceActions={availableActions.filter((action) =>
-              displayedGoals.some((goal) => goal.id === action.goalId),
-            )}
             progress={progress}
             measurements={measurements}
             measurementHistory={measurementHistory}
@@ -917,19 +846,25 @@ export function App() {
             editingMeasurement={editingMeasurement}
             setEditingMeasurement={setEditingMeasurement}
             onSaveMeasurementEdit={submitMeasurementEdit}
-            editingMilestone={editingMilestone}
-            setEditingMilestone={setEditingMilestone}
-            onSaveMilestone={saveMilestoneEdit}
-            onCompleteMilestone={completeMilestone}
-            editingAction={editingAction}
-            setEditingAction={setEditingAction}
-            onSaveAction={saveActionEdit}
-            onUpdateAction={updateAction}
+            onOpenCreateGoal={() => setModal('goal')}
+            onOpenCreateProject={(ctx) => { setCreationParent(ctx ?? {}); setModal('project'); }}
+            onOpenCreateAction={(ctx) => { setCreationParent(ctx ?? {}); setModal('action'); }}
+            onOpenCreateMilestone={(ctx) => { setCreationParent(ctx ?? {}); setModal('milestone'); }}
+            onCreateStandaloneAction={async ({ title }) => { await api.createAction({ title }); await loadBase(); }}
+            onUpdateGoal={async (id, patch) => { await api.updateGoal(id, patch); await loadBase(); }}
+            onArchiveGoal={async (id) => { await api.archiveGoal(id); await loadBase(); }}
+            onDeleteGoal={async (id) => { await api.deleteGoal(id); await loadBase(); }}
+            onUpdateProject={async (id, patch) => { await api.updateProject(id, patch); await loadBase(); }}
+            onArchiveProject={async (id) => { await api.archiveProject(id); await loadBase(); }}
+            onDeleteProject={async (id) => { await api.deleteProject(id); await loadBase(); }}
+            onUpdateMilestone={async (id, patch) => { await api.updateMilestone(id, patch); await loadBase(); }}
+            onToggleMilestone={async (milestone) => { if (milestone.status === 'COMPLETED') await api.reopenMilestone(milestone.id); else await api.completeMilestone(milestone.id); await loadBase(); }}
+            onDeleteMilestone={async (id) => { await api.deleteMilestone(id); await loadBase(); }}
+            onUpdateAction={async (id, patch) => { const updated = await api.updateAction(id, patch); setActions((items) => items.map((item) => item.id === id ? updated : item)); setAvailableActions((items) => items.map((item) => item.id === id ? updated : item)); }}
+            onUpdateActionStatus={async (action, status) => { const updated = await api.updateActionStatus(action.id, status); setActions((items) => items.map((item) => item.id === action.id ? updated : item)); setAvailableActions((items) => items.map((item) => item.id === action.id ? updated : item)); }}
+            onDuplicateAction={async (action) => { await api.createAction({ title: `${action.title} (copy)`, description: action.description, projectId: action.projectId, goalId: action.goalId, priority: action.priority, dueDate: action.dueDate, scheduledDate: action.scheduledDate, estimatedDurationMinutes: action.estimatedDurationMinutes, recurrenceRule: action.recurrenceRule }); await loadBase(); }}
+            onDeleteAction={async (id) => { await api.deleteAction(id); await loadBase(); }}
             onOpenExecution={openExecution}
-            onAddGoal={() => setModal('goal')}
-            onAddChildGoal={() => setModal('child')}
-            onAddMilestone={() => setModal('milestone')}
-            onAddAction={() => setModal('action')}
             busy={busy}
           />
         )}
@@ -938,6 +873,7 @@ export function App() {
           <PlanningCalendar
             actions={availableActions}
             goals={goals}
+            projects={projects}
             actionsLoaded={actionsLoaded}
             actionsLoadError={actionsLoadError}
             initialDate={planningDate}
@@ -946,10 +882,7 @@ export function App() {
               const goal = goals.find((item) => item.id === goalId);
               if (goal) {
                 setSelectedGoal(goal);
-                setSelectedProject(
-                  projects.find((project) => project.id === goal.projectId) ??
-                    null,
-                );
+                setSelectedProject(null);
               }
               setPage('goals');
             }}
@@ -960,6 +893,7 @@ export function App() {
 
       {modal === 'project' && (
         <ProjectFormModal
+          goals={goals}
           busy={busy}
           onClose={() => setModal(null)}
           onSubmit={submitProject}
@@ -969,7 +903,9 @@ export function App() {
       <GoalModals
         modal={modal === 'project' ? null : modal}
         busy={busy}
-        milestones={milestones}
+        goals={goals}
+        projects={projects}
+        defaultParent={creationParent}
         executionAction={executionAction}
         executionData={executionData}
         onClose={() => setModal(null)}

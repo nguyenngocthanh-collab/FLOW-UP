@@ -3,6 +3,7 @@ import type { GoalSummaryReader, WorkspaceRepository } from "./workspace.reposit
 import type {
   AuthenticatedUserContext,
   CreateProjectInput,
+  ListProjectsFilter,
   Project,
   ProjectOverview,
   UpdateProjectInput,
@@ -26,12 +27,14 @@ function failure<T>(
   return { success: false, error: createWorkspaceError(code) };
 }
 
-function isTrustedUser(user: AuthenticatedUserContext | null | undefined): user is AuthenticatedUserContext {
+function isTrustedUser(
+  user: AuthenticatedUserContext | null | undefined
+): user is AuthenticatedUserContext {
   return Boolean(
     user &&
-    user.isAuthenticated === true &&
-    typeof user.userId === "string" &&
-    user.userId.trim().length > 0
+      user.isAuthenticated === true &&
+      typeof user.userId === "string" &&
+      user.userId.trim().length > 0
   );
 }
 
@@ -51,6 +54,13 @@ function normalizePersistenceError<T>(
   return failure(fallback);
 }
 
+function cleanOptional(value: string | null | undefined): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  const trimmed = value.trim();
+  return trimmed ? trimmed : null;
+}
+
 export function createWorkspaceService(
   repository: WorkspaceRepository,
   goalReader?: GoalSummaryReader
@@ -67,9 +77,7 @@ export function createWorkspaceService(
       if (workspace && workspace.userId !== user.userId) {
         return failure("WORKSPACE_ACCESS_DENIED");
       }
-      return workspace
-        ? success(workspace)
-        : failure("WORKSPACE_NOT_FOUND");
+      return workspace ? success(workspace) : failure("WORKSPACE_NOT_FOUND");
     } catch (error) {
       return normalizePersistenceError(error, "WORKSPACE_PROVIDER_ERROR");
     }
@@ -102,6 +110,15 @@ export function createWorkspaceService(
     }
   }
 
+  async function validateGoalPlacement(
+    workspaceId: string,
+    goalId: string | null | undefined
+  ): Promise<boolean> {
+    if (!goalId) return true;
+    if (!goalReader) return true;
+    return goalReader.validateGoalInWorkspace(workspaceId, goalId);
+  }
+
   return {
     async listWorkspaces(user) {
       if (!isTrustedUser(user)) return failure("WORKSPACE_UNAUTHENTICATED");
@@ -115,7 +132,9 @@ export function createWorkspaceService(
     async createWorkspace(user, name) {
       if (!isTrustedUser(user)) return failure("WORKSPACE_UNAUTHENTICATED");
       const normalizedName = typeof name === "string" ? name.trim() : "";
-      if (!normalizedName || normalizedName.length > 80) return failure("WORKSPACE_INVALID_NAME");
+      if (!normalizedName || normalizedName.length > 80) {
+        return failure("WORKSPACE_INVALID_NAME");
+      }
       try {
         return success(await repository.createWorkspace(user.userId, normalizedName));
       } catch (error) {
@@ -140,7 +159,6 @@ export function createWorkspaceService(
       if (!isTrustedUser(user)) return failure("WORKSPACE_UNAUTHENTICATED");
 
       try {
-        // Atomic get-or-create is delegated to D01; B02 does not trust client owner IDs.
         const workspace = await repository.getOrCreatePersonalWorkspace(user.userId);
         if (workspace.userId !== user.userId) {
           return failure("WORKSPACE_INVALID_OWNER");
@@ -166,9 +184,7 @@ export function createWorkspaceService(
 
         const goalSummary = goalReader
           ? {
-              independentGoalCount: await goalReader.getIndependentGoalCount(
-                workspaceResult.data.id
-              )
+              goalCount: await goalReader.getGoalCount(workspaceResult.data.id)
             }
           : null;
 
@@ -193,17 +209,21 @@ export function createWorkspaceService(
       const workspaceResult = await resolveWorkspace(user);
       if (!workspaceResult.success) return workspaceResult;
 
+      const goalId = input.goalId?.trim() ? input.goalId.trim() : null;
+      const validGoal = await validateGoalPlacement(workspaceResult.data.id, goalId);
+      if (!validGoal) {
+        return failure("PROJECT_INVALID_GOAL");
+      }
+
       try {
-        const project = await repository.createProject(
-          workspaceResult.data.id,
-          {
-            name: input.name.trim(),
-            description:
-              input.description === undefined || input.description === null
-                ? null
-                : input.description.trim() || null
-          }
-        );
+        const project = await repository.createProject(workspaceResult.data.id, {
+          name: input.name.trim(),
+          description: cleanOptional(input.description) ?? null,
+          goalId,
+          status: input.status ?? "ACTIVE",
+          startDate: cleanOptional(input.startDate) ?? null,
+          deadline: cleanOptional(input.deadline) ?? null
+        });
 
         if (project.workspaceId !== workspaceResult.data.id) {
           return failure("WORKSPACE_PROVIDER_ERROR");
@@ -219,19 +239,18 @@ export function createWorkspaceService(
       return resolveOwnedProject(user, projectId);
     },
 
-    async listProjects(user) {
+    async listProjects(user, filter: ListProjectsFilter = {}) {
       const workspaceResult = await resolveWorkspace(user);
       if (!workspaceResult.success) return workspaceResult;
 
       try {
         const projects = await repository.listProjectsByWorkspaceId(
-          workspaceResult.data.id
+          workspaceResult.data.id,
+          filter
         );
 
         return success(
-          [...projects].sort((a, b) =>
-            b.updatedAt.localeCompare(a.updatedAt)
-          )
+          [...projects].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
         );
       } catch (error) {
         return normalizePersistenceError(error, "WORKSPACE_PROVIDER_ERROR");
@@ -247,17 +266,46 @@ export function createWorkspaceService(
         return failure(validation.code ?? "PROJECT_INVALID_INPUT");
       }
 
+      if (input.goalId !== undefined && input.goalId !== null) {
+        const validGoal = await validateGoalPlacement(
+          ownedProject.data.workspaceId,
+          input.goalId.trim()
+        );
+        if (!validGoal) {
+          return failure("PROJECT_INVALID_GOAL");
+        }
+      }
+
+      const nextStart =
+        input.startDate !== undefined
+          ? cleanOptional(input.startDate) ?? null
+          : ownedProject.data.startDate;
+      const nextDeadline =
+        input.deadline !== undefined
+          ? cleanOptional(input.deadline) ?? null
+          : ownedProject.data.deadline;
+      if (nextStart && nextDeadline && Date.parse(nextDeadline) < Date.parse(nextStart)) {
+        return failure("PROJECT_INVALID_INPUT");
+      }
+
       const safeInput: UpdateProjectInput = {};
       if (input.name !== undefined) safeInput.name = input.name.trim();
-      if (input.description !== undefined) {
-        safeInput.description =
-          input.description === null ? null : input.description.trim() || null;
+      if (input.description !== undefined) safeInput.description = cleanOptional(input.description);
+      if (input.goalId !== undefined) safeInput.goalId = cleanOptional(input.goalId);
+      if (input.startDate !== undefined) safeInput.startDate = cleanOptional(input.startDate);
+      if (input.deadline !== undefined) safeInput.deadline = cleanOptional(input.deadline);
+      if (input.status !== undefined) {
+        safeInput.status = input.status;
+        if (input.status === "ARCHIVED" && !ownedProject.data.archivedAt) {
+          safeInput.archivedAt = new Date().toISOString();
+        } else if (input.status !== "ARCHIVED" && ownedProject.data.archivedAt) {
+          safeInput.archivedAt = null;
+        }
       }
 
       try {
         const updated = await repository.updateProject(projectId, safeInput);
 
-        // A repository implementation must not permit workspace_id or id updates.
         if (
           updated.id !== ownedProject.data.id ||
           updated.workspaceId !== ownedProject.data.workspaceId
@@ -271,24 +319,39 @@ export function createWorkspaceService(
       }
     },
 
+    async archiveProject(user, projectId) {
+      const ownedProject = await resolveOwnedProject(user, projectId);
+      if (!ownedProject.success) return ownedProject;
+      try {
+        const updated = await repository.updateProject(projectId, {
+          status: "ARCHIVED",
+          archivedAt: new Date().toISOString()
+        });
+        return success(updated);
+      } catch (error) {
+        return normalizePersistenceError(error, "PROJECT_UPDATE_FAILED");
+      }
+    },
+
+    async deleteProject(user, projectId) {
+      const ownedProject = await resolveOwnedProject(user, projectId);
+      if (!ownedProject.success) return ownedProject;
+      try {
+        const deleted = await repository.deleteProject(projectId);
+        return success(deleted);
+      } catch (error) {
+        return normalizePersistenceError(error, "WORKSPACE_PROVIDER_ERROR");
+      }
+    },
+
     async getProjectOverview(user, projectId): Promise<WorkspaceResult<ProjectOverview>> {
       const projectResult = await resolveOwnedProject(user, projectId);
       if (!projectResult.success) return projectResult;
 
-      try {
-        const goalSummary = goalReader
-          ? {
-              goalCount: await goalReader.getProjectGoalCount(projectId)
-            }
-          : null;
-
-        return success({
-          project: projectResult.data,
-          goalSummary
-        });
-      } catch (error) {
-        return normalizePersistenceError(error, "WORKSPACE_PROVIDER_ERROR");
-      }
+      return success({
+        project: projectResult.data,
+        goalSummary: { goalId: projectResult.data.goalId }
+      });
     },
 
     async validateWorkspaceOwnership(user, workspaceId) {

@@ -102,13 +102,18 @@ export function WorkspaceManager({
           </span>
         </div>
         {workspaces.length > 0 && (
-          <Field
-            label="Search workspaces"
-            type="search"
-            value={workspaceSearch}
-            placeholder="Find a workspace..."
-            onChange={(event) => setWorkspaceSearch(event.target.value)}
-          />
+          <div className="workspace-manager__tools">
+            <Field
+              label="Search workspaces"
+              type="search"
+              value={workspaceSearch}
+              placeholder="Find a workspace..."
+              onChange={(event) => setWorkspaceSearch(event.target.value)}
+            />
+            <Button type="button" onClick={() => setShowCreateWorkspace(true)}>
+              + Create workspace
+            </Button>
+          </div>
         )}
       </div>
 

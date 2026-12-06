@@ -82,8 +82,7 @@ export function DashboardHome({
     if (!keyword) return goals;
 
     return goals.filter((goal) => {
-      const projectName =
-        projects.find((project) => project.id === goal.projectId)?.name ?? '';
+      const projectName = projects.find((project) => project.goalId === goal.id)?.name ?? '';
 
       return (
         goal.title.toLowerCase().includes(keyword) ||
@@ -113,12 +112,13 @@ export function DashboardHome({
     (action) => action.status !== 'COMPLETED',
   ).length;
 
-  const independentGoals = goals.filter(
-    (goal) => goal.projectId === null,
-  ).length;
+  const independentGoals = goals.length;
 
   const nextActionGoal = nextAction
     ? goals.find((goal) => goal.id === nextAction.goalId)
+    : null;
+  const nextActionProject = nextAction
+    ? projects.find((project) => project.id === nextAction.projectId)
     : null;
 
   const scheduledAction = nextSchedule
@@ -217,7 +217,7 @@ export function DashboardHome({
               <h3>{nextAction.title}</h3>
 
               <p>
-                {nextActionGoal?.title ?? 'Goal'} ·{' '}
+                {nextActionGoal?.title ?? nextActionProject?.name ?? 'Standalone Action'} ·{' '}
                 {nextAction.status === 'IN_PROGRESS' ? 'In progress' : 'To do'}
               </p>
 
@@ -232,7 +232,7 @@ export function DashboardHome({
           ) : (
             <div className="dh-state">
               <strong>No open actions</strong>
-              <p>Create a small action under one of your goals.</p>
+              <p>Add a Goal Action, Project Action, or standalone task whenever you need one.</p>
               <button type="button" onClick={onViewGoals}>
                 Explore goals
               </button>
@@ -351,9 +351,7 @@ export function DashboardHome({
             ) : (
               <div className="dh-goal-list">
                 {filteredGoals.slice(0, 6).map((goal) => {
-                  const project = projects.find(
-                    (item) => item.id === goal.projectId,
-                  );
+                  const project = projects.find((item) => item.goalId === goal.id);
 
                   return (
                     <button
@@ -366,7 +364,7 @@ export function DashboardHome({
 
                       <span className="dh-row-main">
                         <strong>{goal.title}</strong>
-                        <small>{project?.name ?? 'Independent goal'}</small>
+                    <small>{project?.name ? `Project: ${project.name}` : 'Independent outcome'}</small>
                       </span>
 
                       <span className="dh-row-meta">
@@ -436,9 +434,7 @@ export function DashboardHome({
             ) : (
               <div className="dh-project-list">
                 {filteredProjects.slice(0, 6).map((project, index) => {
-                  const projectGoals = goals.filter(
-                    (goal) => goal.projectId === project.id,
-                  );
+                  const associatedGoal = goals.find((goal) => goal.id === project.goalId);
 
                   return (
                     <button
@@ -461,7 +457,7 @@ export function DashboardHome({
                       </span>
 
                       <span className="dh-project-count">
-                        {projectGoals.length} goals
+                        {associatedGoal ? `Goal: ${associatedGoal.title}` : 'Independent project'}
                       </span>
 
                       <span className="dh-row-arrow">→</span>

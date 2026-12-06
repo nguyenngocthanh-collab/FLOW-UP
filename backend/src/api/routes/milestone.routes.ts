@@ -39,23 +39,34 @@ export function registerMilestoneRoutes(router: Router): void {
   );
 
   router.get(
+    "/api/projects/:projectId/milestones",
+    async (ctx) => {
+      const result = await ctx.container.milestoneService.listMilestonesByProject(
+        ctx.user!,
+        ctx.params.projectId
+      );
+      if (!result.success) {
+        const status = getStatusCodeForError(result.error.code);
+        sendError(ctx.res, status, result.error.code, result.error.message, ctx.corsOrigin);
+        return;
+      }
+      sendSuccess(ctx.res, result.data, 200, ctx.corsOrigin);
+    },
+    { requiresAuth: true }
+  );
+
+  router.get(
     "/api/milestones",
     async (ctx) => {
       const goalId = ctx.query.get("goalId");
-      if (!goalId) {
-        sendError(
-          ctx.res,
-          400,
-          "MILESTONE_INVALID_INPUT",
-          "goalId query parameter is required.",
-          ctx.corsOrigin
-        );
-        return;
-      }
-      const result = await ctx.container.milestoneService.listMilestonesByGoal(
-        ctx.user!,
-        goalId
-      );
+      const projectId = ctx.query.get("projectId");
+
+      const result = goalId
+        ? await ctx.container.milestoneService.listMilestonesByGoal(ctx.user!, goalId)
+        : projectId
+          ? await ctx.container.milestoneService.listMilestonesByProject(ctx.user!, projectId)
+          : await ctx.container.milestoneService.listMilestonesByWorkspace(ctx.user!);
+
       if (!result.success) {
         const status = getStatusCodeForError(result.error.code);
         sendError(ctx.res, status, result.error.code, result.error.message, ctx.corsOrigin);
@@ -115,6 +126,40 @@ export function registerMilestoneRoutes(router: Router): void {
         return;
       }
       sendSuccess(ctx.res, result.data, 200, ctx.corsOrigin);
+    },
+    { requiresAuth: true }
+  );
+
+  router.post(
+    "/api/milestones/:id/reopen",
+    async (ctx) => {
+      const result = await ctx.container.milestoneService.reopenMilestone(
+        ctx.user!,
+        ctx.params.id
+      );
+      if (!result.success) {
+        const status = getStatusCodeForError(result.error.code);
+        sendError(ctx.res, status, result.error.code, result.error.message, ctx.corsOrigin);
+        return;
+      }
+      sendSuccess(ctx.res, result.data, 200, ctx.corsOrigin);
+    },
+    { requiresAuth: true }
+  );
+
+  router.delete(
+    "/api/milestones/:id",
+    async (ctx) => {
+      const result = await ctx.container.milestoneService.deleteMilestone(
+        ctx.user!,
+        ctx.params.id
+      );
+      if (!result.success) {
+        const status = getStatusCodeForError(result.error.code);
+        sendError(ctx.res, status, result.error.code, result.error.message, ctx.corsOrigin);
+        return;
+      }
+      sendSuccess(ctx.res, { deleted: result.data }, 200, ctx.corsOrigin);
     },
     { requiresAuth: true }
   );

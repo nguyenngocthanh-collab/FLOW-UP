@@ -36,7 +36,7 @@ const PROPOSAL_SCHEMA = {
   properties: {
     summary: { type: "string" },
     items: { type: "array", items: { type: "object", properties: {
-      id: { type: "string" }, type: { type: "string", enum: ["GOAL", "MILESTONE", "ACTION", "MEASUREMENT"] },
+      id: { type: "string" }, type: { type: "string", enum: ["GOAL", "PROJECT", "MILESTONE", "ACTION", "MEASUREMENT"] },
       title: { type: "string" }, description: { type: "string" }, targetDate: { type: ["string", "null"] },
       parentItemId: { type: ["string", "null"] }, rationale: { type: "string" },
       valueType: { type: ["string", "null"], enum: ["NUMBER", "TEXT", "BOOLEAN", null] },
@@ -55,7 +55,7 @@ const SCHEMAS = {
 const INSTRUCTIONS: Record<AIProviderRequest["operationType"], string> = {
   GOAL_CLARIFICATION: "Understand the user's goal. Separate explicit facts from assumptions. Ask only questions whose answers may change the plan. Do not invent facts. Return concise JSON matching the schema.",
   GOAL_FEASIBILITY: "Assess feasibility using only the supplied information. State uncertainty and missing prerequisites. Do not replace the user's intended outcome or invent resources, dates, or commitments.",
-  GOAL_TREE_PROPOSAL: "Propose a small useful structure using Goals, Milestones, Actions, and only when a measurable outcome is useful, a Measurement. Use flexible depth and no arbitrary minimum item count. Include a single root GOAL. IDs must be unique strings; parentItemId must reference another proposed item or be null. A Measurement must be a child of a Goal, use NUMBER, TEXT, or BOOLEAN, and include a target only when explicitly supported by the input; otherwise set targetValue to null. Do not invent dates, resources, or facts. All content is proposed, not confirmed.",
+  GOAL_TREE_PROPOSAL: "Propose a small useful structure using a root GOAL, optional PROJECTs under the Goal, MILESTONEs (under Goal or Project), ACTIONs (under Project or directly under Goal), and only when a measurable outcome is useful, a MEASUREMENT under the Goal. Never nest Goals inside Goals. Include a single root GOAL with parentItemId null. IDs must be unique strings; parentItemId must reference another proposed item or be null. A Measurement must be a child of the Goal, use NUMBER, TEXT, or BOOLEAN, and include a target only when explicitly supported by the input; otherwise set targetValue to null. Do not invent dates, resources, or facts. All content is proposed, not confirmed.",
   DAILY_PLAN_PROPOSAL: "Propose a bounded daily plan using only supplied actions, times, and commitments. Do not invent availability. Return only supported plan items.",
 };
 

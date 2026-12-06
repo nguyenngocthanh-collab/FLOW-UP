@@ -12,39 +12,49 @@ export interface Workspace {
   updatedAt: string;
 }
 
-export interface Project {
-  id: string;
-  workspaceId: string;
-  name: string;
-  description: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
+export type GoalStatus = 'ACTIVE' | 'ON_HOLD' | 'COMPLETED' | 'CANCELLED' | 'ARCHIVED';
+export type GoalPriorityTier = 'TIER_1' | 'TIER_2' | 'MAINTENANCE' | 'ON_HOLD' | 'SOMEDAY';
 
 export interface Goal {
   id: string;
   workspaceId: string;
-  projectId: string | null;
-  parentGoalId: string | null;
   title: string;
   description: string | null;
+  category: string | null;
+  successCriteria: string | null;
   targetDate: string | null;
-  status: string;
+  status: GoalStatus;
+  priorityTier: GoalPriorityTier;
+  timeAllocationWeight: number | null;
   createdAt: string;
   updatedAt: string;
   archivedAt: string | null;
 }
 
-export interface GoalNode {
-  goal: Goal;
-  children: GoalNode[];
+export type ProjectStatus = 'ACTIVE' | 'ON_HOLD' | 'COMPLETED' | 'CANCELLED' | 'ARCHIVED';
+
+export interface Project {
+  id: string;
+  workspaceId: string;
+  goalId: string | null;
+  name: string;
+  description: string | null;
+  status: ProjectStatus;
+  startDate: string | null;
+  deadline: string | null;
+  createdAt: string;
+  updatedAt: string;
+  archivedAt: string | null;
 }
 
 export interface Milestone {
   id: string;
-  goalId: string;
+  workspaceId: string;
+  goalId: string | null;
+  projectId: string | null;
   title: string;
   description: string | null;
+  completionCriteria: string | null;
   targetDate: string | null;
   status: 'PENDING' | 'COMPLETED';
   createdAt: string;
@@ -52,15 +62,22 @@ export interface Milestone {
   completedAt: string | null;
 }
 
-export type ActionStatus = 'TODO' | 'IN_PROGRESS' | 'COMPLETED';
+export type ActionStatus = 'TODO' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED';
+export type ActionPriority = 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT';
 
 export interface Action {
   id: string;
-  goalId: string;
-  milestoneId: string | null;
+  workspaceId: string;
+  projectId: string | null;
+  goalId: string | null;
   title: string;
   description: string | null;
   status: ActionStatus;
+  priority: ActionPriority;
+  dueDate: string | null;
+  scheduledDate: string | null;
+  estimatedDurationMinutes: number | null;
+  recurrenceRule: string | null;
   createdAt: string;
   updatedAt: string;
   completedAt: string | null;
@@ -139,6 +156,16 @@ export interface ProgressSummary {
     calculationStatus: string;
     calculationContext?: Record<string, unknown>;
   } | null;
+  milestoneCompletion?: {
+    totalMilestones: number;
+    completedMilestones: number;
+    completionValue: number | null;
+  } | null;
+  projectSummary?: {
+    totalProjects: number;
+    completedProjects: number;
+    activeProjects: number;
+  } | null;
   childGoalProgress: unknown[];
   calculationStatus: string;
 }
@@ -172,7 +199,7 @@ export interface AIFeasibility {
 
 export interface AIProposalItem {
   id: string;
-  type: 'GOAL' | 'MILESTONE' | 'ACTION' | 'MEASUREMENT';
+  type: 'GOAL' | 'PROJECT' | 'MILESTONE' | 'ACTION' | 'MEASUREMENT';
   title: string;
   description: string;
   targetDate: string | null;

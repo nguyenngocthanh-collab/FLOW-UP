@@ -48,6 +48,18 @@ export interface ActionCompletionResult {
   calculationContext: Record<string, unknown>;
 }
 
+export interface MilestoneCompletionResult {
+  totalMilestones: number;
+  completedMilestones: number;
+  completionValue: number | null;
+}
+
+export interface ProjectSummaryProgress {
+  totalProjects: number;
+  completedProjects: number;
+  activeProjects: number;
+}
+
 export interface GoalProgressInput {
   goalId: GoalId;
   measurementResults: MeasurementProgressResult[];
@@ -70,10 +82,12 @@ export interface ChildGoalAggregationInput {
 }
 
 export interface ProgressSummary {
-  goalId: GoalId;
+  goalId: string;
   goalProgress: GoalProgressResult;
   measurementProgress: MeasurementProgressResult[];
   actionCompletion: ActionCompletionResult | null;
+  milestoneCompletion?: MilestoneCompletionResult | null;
+  projectSummary?: ProjectSummaryProgress | null;
   childGoalProgress: GoalProgressResult[];
   calculationStatus: CalculationStatus;
 }

@@ -1,29 +1,39 @@
+import type { AuthenticatedUserContext } from "../auth/auth.types";
 import type {
   Action,
   ActionExecutionData,
+  ActionPriority,
   ActionStatus,
-  CreateActionInput,
+  ListActionsFilter,
   RecordExecutionInput,
   UpdateActionInput
 } from "./action.types";
 
 export interface ActionRepository {
   create(input: {
-    goalId: string;
-    milestoneId: string | null;
+    workspaceId: string;
+    projectId: string | null;
+    goalId: string | null;
     title: string;
     description: string | null;
-    status: "TODO";
+    status: ActionStatus;
+    priority: ActionPriority;
+    dueDate: string | null;
+    scheduledDate: string | null;
+    estimatedDurationMinutes: number | null;
+    recurrenceRule: string | null;
   }): Promise<Action>;
   findById(actionId: string): Promise<Action | null>;
+  listByWorkspace(workspaceId: string, filter?: ListActionsFilter): Promise<Action[]>;
   listByGoal(goalId: string): Promise<Action[]>;
-  listByMilestone(milestoneId: string): Promise<Action[]>;
+  listByProject(projectId: string): Promise<Action[]>;
   update(actionId: string, input: UpdateActionInput): Promise<Action>;
   updateStatus(
     actionId: string,
     status: ActionStatus,
     completedAt: string | null
   ): Promise<Action>;
+  delete(actionId: string): Promise<boolean>;
   saveExecution(
     actionId: string,
     input: RecordExecutionInput
@@ -31,20 +41,23 @@ export interface ActionRepository {
   getExecution(actionId: string): Promise<ActionExecutionData | null>;
 }
 
-/** Adapter boundary to B03. Implement using B03's public application service. */
-export interface ActionGoalAccess {
-  validateGoal(user: { userId: string; email: string | null; isAuthenticated: true },
-    goalId: string): Promise<
-      | { success: true; data: { id: string } }
-      | { success: false; error: { code: string; message: string } }
-    >;
-}
+/** Adapter boundary to B02/B03 for workspace, Goal, and Project ownership checks. */
+export interface ActionParentAccess {
+  getCurrentWorkspaceId(user: AuthenticatedUserContext): Promise<string | null>;
 
-/** Adapter boundary to B04. No direct access to B04 storage is allowed. */
-export interface ActionMilestoneAccess {
-  validateMilestone(user: { userId: string; email: string | null; isAuthenticated: true },
-    milestoneId: string, goalId: string): Promise<
-      | { success: true; data: { id: string; goalId: string } }
-      | { success: false; error: { code: string; message: string } }
-    >;
+  validateGoal(
+    user: AuthenticatedUserContext,
+    goalId: string
+  ): Promise<
+    | { success: true; data: { id: string; workspaceId: string } }
+    | { success: false; error: { code: string; message: string } }
+  >;
+
+  validateProject(
+    user: AuthenticatedUserContext,
+    projectId: string
+  ): Promise<
+    | { success: true; data: { id: string; workspaceId: string } }
+    | { success: false; error: { code: string; message: string } }
+  >;
 }

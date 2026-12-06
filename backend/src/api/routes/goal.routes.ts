@@ -2,7 +2,8 @@ import type { Router } from "../router.ts";
 import { getStatusCodeForError, sendError, sendSuccess } from "../http.ts";
 import type {
   CreateGoalInput,
-  GoalScope,
+  GoalPriorityTier,
+  GoalStatus,
   ListGoalsFilter,
   UpdateGoalInput
 } from "../../modules/goal/goal.types.ts";
@@ -24,40 +25,17 @@ export function registerGoalRoutes(router: Router): void {
   );
 
   router.get(
-    "/api/goals/hierarchy",
-    async (ctx) => {
-      const scope: GoalScope = {};
-      const projectId = ctx.query.get("projectId");
-      const rootGoalId = ctx.query.get("rootGoalId");
-      const includeArchived = ctx.query.get("includeArchived");
-
-      if (projectId) scope.projectId = projectId;
-      if (rootGoalId) scope.rootGoalId = rootGoalId;
-      if (includeArchived === "true") scope.includeArchived = true;
-
-      const result = await ctx.container.goalService.getGoalHierarchy(ctx.user!, scope);
-      if (!result.success) {
-        const status = getStatusCodeForError(result.error.code);
-        sendError(ctx.res, status, result.error.code, result.error.message, ctx.corsOrigin);
-        return;
-      }
-      sendSuccess(ctx.res, result.data, 200, ctx.corsOrigin);
-    },
-    { requiresAuth: true }
-  );
-
-  router.get(
     "/api/goals",
     async (ctx) => {
       const filter: ListGoalsFilter = {};
-      const projectId = ctx.query.get("projectId");
-      const parentGoalId = ctx.query.get("parentGoalId");
       const statusParam = ctx.query.get("status");
+      const priorityTierParam = ctx.query.get("priorityTier");
+      const categoryParam = ctx.query.get("category");
       const includeArchived = ctx.query.get("includeArchived");
 
-      if (projectId !== null) filter.projectId = projectId;
-      if (parentGoalId !== null) filter.parentGoalId = parentGoalId === "null" ? null : parentGoalId;
-      if (statusParam) filter.status = statusParam;
+      if (statusParam) filter.status = statusParam as GoalStatus;
+      if (priorityTierParam) filter.priorityTier = priorityTierParam as GoalPriorityTier;
+      if (categoryParam) filter.category = categoryParam;
       if (includeArchived === "true") filter.includeArchived = true;
 
       const result = await ctx.container.goalService.listGoals(ctx.user!, filter);
@@ -105,20 +83,29 @@ export function registerGoalRoutes(router: Router): void {
   );
 
   router.post(
-    "/api/goals/:id/children",
+    "/api/goals/:id/archive",
     async (ctx) => {
-      const body = (ctx.body ?? {}) as Omit<CreateGoalInput, "projectId" | "parentGoalId">;
-      const result = await ctx.container.goalService.addChildGoal(
-        ctx.user!,
-        ctx.params.id,
-        body
-      );
+      const result = await ctx.container.goalService.archiveGoal(ctx.user!, ctx.params.id);
       if (!result.success) {
         const status = getStatusCodeForError(result.error.code);
         sendError(ctx.res, status, result.error.code, result.error.message, ctx.corsOrigin);
         return;
       }
-      sendSuccess(ctx.res, result.data, 201, ctx.corsOrigin);
+      sendSuccess(ctx.res, result.data, 200, ctx.corsOrigin);
+    },
+    { requiresAuth: true }
+  );
+
+  router.delete(
+    "/api/goals/:id",
+    async (ctx) => {
+      const result = await ctx.container.goalService.deleteGoal(ctx.user!, ctx.params.id);
+      if (!result.success) {
+        const status = getStatusCodeForError(result.error.code);
+        sendError(ctx.res, status, result.error.code, result.error.message, ctx.corsOrigin);
+        return;
+      }
+      sendSuccess(ctx.res, { deleted: result.data }, 200, ctx.corsOrigin);
     },
     { requiresAuth: true }
   );

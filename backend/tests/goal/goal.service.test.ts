@@ -15,12 +15,14 @@ const user = {
 const goal: Goal = {
   id: "goal-1",
   workspaceId: "workspace-1",
-  projectId: null,
-  parentGoalId: null,
   title: "Complete FLOW-UP MVP",
   description: null,
+  category: null,
+  successCriteria: null,
   targetDate: null,
   status: "ACTIVE",
+  priorityTier: "TIER_1",
+  timeAllocationWeight: null,
   createdAt: "2026-11-17T00:00:00.000Z",
   updatedAt: "2026-11-17T00:00:00.000Z",
   archivedAt: null
@@ -33,13 +35,16 @@ function makeRepository(): GoalRepository {
       ...input,
       id: "goal-created",
       workspaceId: "workspace-1",
-      projectId: input.projectId ?? null,
-      parentGoalId: input.parentGoalId ?? null,
       title: input.title,
       description: input.description ?? null,
-      targetDate: input.targetDate ?? null
+      category: input.category ?? null,
+      successCriteria: input.successCriteria ?? null,
+      targetDate: input.targetDate ?? null,
+      status: input.status ?? "ACTIVE",
+      priorityTier: input.priorityTier ?? "TIER_1",
+      timeAllocationWeight: input.timeAllocationWeight ?? null
     })),
-    findGoalById: vi.fn(async (id) => id === "goal-1" ? goal : null),
+    findGoalById: vi.fn(async (id) => (id === "goal-1" ? goal : null)),
     listGoalsByWorkspaceId: vi.fn(async () => [goal]),
     updateGoal: vi.fn(async (_id, input) => ({
       ...goal,
@@ -48,33 +53,61 @@ function makeRepository(): GoalRepository {
       description: input.description === undefined ? goal.description : input.description,
       targetDate: input.targetDate === undefined ? goal.targetDate : input.targetDate
     })),
-    findDescendantIds: vi.fn(async () => [])
+    deleteGoal: vi.fn(async () => true)
   };
 }
 
 function makeWorkspaceAccess(): GoalWorkspaceAccess {
   return {
-    getCurrentWorkspaceId: vi.fn(async () => "workspace-1"),
-    validateProjectInWorkspace: vi.fn(async () => true)
+    getCurrentWorkspaceId: vi.fn(async () => "workspace-1")
   };
 }
 
 describe("B03 Goal service", () => {
-  it("creates an independent Goal in the authenticated Workspace", async () => {
+  it("creates an independent top-level Goal in the authenticated Workspace", async () => {
     const repository = makeRepository();
     const service = createGoalService(repository, makeWorkspaceAccess());
 
     const result = await service.createGoal(user, {
-      title: "  Complete FLOW-UP MVP  "
+      title: "  Complete FLOW-UP MVP  ",
+      priorityTier: "TIER_2",
+      timeAllocationWeight: 40,
+      category: "Startup"
     });
 
     expect(result.success).toBe(true);
     expect(repository.createGoal).toHaveBeenCalledWith("workspace-1", {
       title: "Complete FLOW-UP MVP",
       description: null,
+      category: "Startup",
+      successCriteria: null,
       targetDate: null,
-      projectId: null,
-      parentGoalId: null
+      status: "ACTIVE",
+      priorityTier: "TIER_2",
+      timeAllocationWeight: 40
+    });
+  });
+
+  it("rejects attempts to nest Goals inside another Goal or Project", async () => {
+    const repository = makeRepository();
+    const service = createGoalService(repository, makeWorkspaceAccess());
+
+    const nestedGoal = await service.createGoal(user, {
+      title: "Child goal",
+      parentGoalId: "goal-1"
+    } as never);
+    expect(nestedGoal).toMatchObject({
+      success: false,
+      error: { code: "GOAL_INVALID_HIERARCHY" }
+    });
+
+    const underProject = await service.createGoal(user, {
+      title: "Project goal",
+      projectId: "project-1"
+    } as never);
+    expect(underProject).toMatchObject({
+      success: false,
+      error: { code: "GOAL_INVALID_HIERARCHY" }
     });
   });
 

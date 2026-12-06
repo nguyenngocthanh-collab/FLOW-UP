@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Button } from '../../components/ui/Button';
 import { api } from '../../lib/api';
-import type { Action, ActionStatus, Goal, Milestone, Schedule } from '../../types/domain';
+import type { Action, ActionStatus, Goal, Project, Schedule } from '../../types/domain';
 import './planning.css';
 
 type CalendarView = 'month' | 'week' | 'day';
@@ -40,18 +40,17 @@ function statusLabel(action: Action): string {
 }
 
 export function PlanningCalendar({
-  actions, goals, actionsLoaded, actionsLoadError, initialDate, onRefreshActions,
+  actions, goals, projects, actionsLoaded, actionsLoadError, initialDate, onRefreshActions,
   onOpenGoal, onLogExecution,
 }: {
-  actions: Action[]; goals: Goal[]; actionsLoaded: boolean; actionsLoadError: boolean;
-  initialDate: string; onRefreshActions: () => void; onOpenGoal: (goalId: string) => void;
+  actions: Action[]; goals: Goal[]; projects: Project[]; actionsLoaded: boolean; actionsLoadError: boolean;
+  initialDate: string; onRefreshActions: () => void; onOpenGoal: (goalId: string | null) => void;
   onLogExecution: (action: Action) => void;
 }) {
   const [view, setView] = useState<CalendarView>('week');
   const [selectedDate, setSelectedDate] = useState(initialDate);
   const range = useMemo(() => dateRange(selectedDate, view), [selectedDate, view]);
   const [schedules, setSchedules] = useState<Schedule[]>([]);
-  const [milestonesByGoal, setMilestonesByGoal] = useState<Record<string, Milestone[]>>({});
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [operationError, setOperationError] = useState('');
@@ -70,13 +69,6 @@ export function PlanningCalendar({
     } finally { setLoading(false); }
   }, [range.start, range.end]);
   useEffect(() => { void refresh(); }, [refresh]);
-  useEffect(() => {
-    let active = true;
-    Promise.all(goals.map(async (goal) => [goal.id, await api.milestones(goal.id)] as const))
-      .then((entries) => { if (active) setMilestonesByGoal(Object.fromEntries(entries)); })
-      .catch(() => { if (active) setMilestonesByGoal({}); });
-    return () => { active = false; };
-  }, [goals]);
 
   const days = useMemo(() => {
     const count = view === 'month' ? 42 : view === 'week' ? 7 : 1;
@@ -148,12 +140,12 @@ export function PlanningCalendar({
     const action = actions.find((item) => item.id === schedule.actionId);
     if (!action) return <div className="calendar-event calendar-event--orphan" key={schedule.id}>Scheduled Action unavailable</div>;
     const goal = goals.find((item) => item.id === action.goalId);
-    const milestone = action.milestoneId ? milestonesByGoal[action.goalId]?.find((item) => item.id === action.milestoneId) : null;
+    const project = projects.find((item) => item.id === action.projectId);
     const isPast = Date.parse(schedule.endAt) < Date.now() && action.status !== 'COMPLETED';
     return <article className={`calendar-event ${action.status === 'COMPLETED' ? 'calendar-event--complete' : ''}`} key={schedule.id}>
       <button type="button" className="calendar-event__main" onClick={() => onOpenGoal(action.goalId)} title="Open Goal">
         <time>{timeAt(schedule.startAt)}–{timeAt(schedule.endAt)}</time><strong>{action.title}</strong>
-        {!compact && <small>{goal?.title ?? 'Goal'}{action.milestoneId ? ` · ${milestone?.title ?? 'Milestone'}` : ''}</small>}
+        {!compact && <small>{goal?.title ?? project?.name ?? 'Standalone Action'}</small>}
         <span className="calendar-event__state">{action.status === 'COMPLETED' ? 'Completed' : isPast ? 'Past scheduled time' : 'Planned'}</span>
       </button>
       {!compact && <div className="calendar-event__actions">
@@ -206,7 +198,7 @@ export function PlanningCalendar({
       {!actionsLoaded && !actionsLoadError && <p className="empty-line">Loading Actions…</p>}
       {actionsLoadError && <div className="inline-error" role="alert">Actions unavailable. <button type="button" className="text-link" onClick={onRefreshActions}>Retry</button></div>}
       {actionsLoaded && !actionsLoadError && (unscheduled.length ? <ul>{unscheduled.map((action) => <li key={action.id}>
-        <div><strong>{action.title}</strong><button type="button" className="calendar-goal-link" onClick={() => onOpenGoal(action.goalId)}>{goals.find((goal) => goal.id === action.goalId)?.title ?? 'Open Goal'}{action.milestoneId ? ` · ${milestonesByGoal[action.goalId]?.find((milestone) => milestone.id === action.milestoneId)?.title ?? 'Milestone'}` : ''} · {statusLabel(action)}</button></div>
+        <div><strong>{action.title}</strong><button type="button" className="calendar-goal-link" onClick={() => onOpenGoal(action.goalId)}>{goals.find((goal) => goal.id === action.goalId)?.title ?? projects.find((project) => project.id === action.projectId)?.name ?? 'Standalone Action'} · {statusLabel(action)}</button></div>
         <Button type="button" variant="quiet" onClick={() => beginCreate(action)}>Schedule</Button>
       </li>)}</ul> : <p className="empty-line">Every open Action has a session in this date range.</p>)}
       {draft && <form className="calendar-schedule-form" onSubmit={(event) => void saveSchedule(event)}>

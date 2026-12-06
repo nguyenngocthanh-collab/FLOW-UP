@@ -3,7 +3,9 @@ import type { DatabaseConnection } from "../database/sqlite.ts";
 import type {
   Action,
   ActionExecutionData,
+  ActionPriority,
   ActionStatus,
+  ListActionsFilter,
   RecordExecutionInput,
   UpdateActionInput
 } from "../../modules/action/action.types.ts";
@@ -11,11 +13,17 @@ import type { ActionRepository } from "../../modules/action/action.repository.ts
 
 interface ActionRow {
   id: string;
-  goal_id: string;
-  milestone_id: string | null;
+  workspace_id: string;
+  project_id: string | null;
+  goal_id: string | null;
   title: string;
   description: string | null;
   status: ActionStatus;
+  priority: ActionPriority;
+  due_date: string | null;
+  scheduled_date: string | null;
+  estimated_duration_minutes: number | null;
+  recurrence_rule: string | null;
   created_at: string;
   updated_at: string;
   completed_at: string | null;
@@ -34,11 +42,17 @@ interface ActionExecutionRow {
 function mapAction(row: ActionRow): Action {
   return {
     id: row.id,
+    workspaceId: row.workspace_id,
+    projectId: row.project_id,
     goalId: row.goal_id,
-    milestoneId: row.milestone_id,
     title: row.title,
     description: row.description,
     status: row.status,
+    priority: row.priority ?? "MEDIUM",
+    dueDate: row.due_date ?? null,
+    scheduledDate: row.scheduled_date ?? null,
+    estimatedDurationMinutes: row.estimated_duration_minutes ?? null,
+    recurrenceRule: row.recurrence_rule ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     completedAt: row.completed_at,
@@ -56,6 +70,10 @@ function mapExecution(row: ActionExecutionRow): ActionExecutionData {
   };
 }
 
+const COLUMNS = `id, workspace_id, project_id, goal_id, title, description, status, priority,
+  due_date, scheduled_date, estimated_duration_minutes, recurrence_rule,
+  created_at, updated_at, completed_at, archived_at`;
+
 export class SqliteActionRepository implements ActionRepository {
   private readonly connection: DatabaseConnection;
 
@@ -64,76 +82,136 @@ export class SqliteActionRepository implements ActionRepository {
   }
 
   async create(input: {
-    goalId: string;
-    milestoneId: string | null;
+    workspaceId: string;
+    projectId: string | null;
+    goalId: string | null;
     title: string;
     description: string | null;
-    status: "TODO";
+    status: ActionStatus;
+    priority: ActionPriority;
+    dueDate: string | null;
+    scheduledDate: string | null;
+    estimatedDurationMinutes: number | null;
+    recurrenceRule: string | null;
   }): Promise<Action> {
     const id = randomUUID();
     const now = new Date().toISOString();
     const description = input.description?.trim() ? input.description.trim() : null;
-    const milestoneId = input.milestoneId ?? null;
+    const dueDate = input.dueDate?.trim() ? input.dueDate.trim() : null;
+    const scheduledDate = input.scheduledDate?.trim() ? input.scheduledDate.trim() : null;
+    const recurrenceRule = input.recurrenceRule?.trim() ? input.recurrenceRule.trim() : null;
+    const completedAt = input.status === "COMPLETED" ? now : null;
 
     const stmt = this.connection.db.prepare(
       `INSERT INTO actions (
-        id, goal_id, milestone_id, title, description, status,
+        id, workspace_id, project_id, goal_id, title, description, status, priority,
+        due_date, scheduled_date, estimated_duration_minutes, recurrence_rule,
         created_at, updated_at, completed_at, archived_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`
     );
 
     stmt.run(
       id,
-      input.goalId,
-      milestoneId,
+      input.workspaceId,
+      input.projectId ?? null,
+      input.goalId ?? null,
       input.title.trim(),
       description,
       input.status,
+      input.priority,
+      dueDate,
+      scheduledDate,
+      input.estimatedDurationMinutes ?? null,
+      recurrenceRule,
       now,
-      now
+      now,
+      completedAt
     );
 
     return {
       id,
-      goalId: input.goalId,
-      milestoneId,
+      workspaceId: input.workspaceId,
+      projectId: input.projectId ?? null,
+      goalId: input.goalId ?? null,
       title: input.title.trim(),
       description,
       status: input.status,
+      priority: input.priority,
+      dueDate,
+      scheduledDate,
+      estimatedDurationMinutes: input.estimatedDurationMinutes ?? null,
+      recurrenceRule,
       createdAt: now,
       updatedAt: now,
-      completedAt: null,
+      completedAt,
       archivedAt: null
     };
   }
 
   async findById(actionId: string): Promise<Action | null> {
     const stmt = this.connection.db.prepare(
-      `SELECT id, goal_id, milestone_id, title, description, status,
-              created_at, updated_at, completed_at, archived_at
-       FROM actions WHERE id = ?`
+      `SELECT ${COLUMNS} FROM actions WHERE id = ?`
     );
     const row = stmt.get(actionId) as ActionRow | undefined;
     return row ? mapAction(row) : null;
   }
 
+  async listByWorkspace(
+    workspaceId: string,
+    filter?: ListActionsFilter
+  ): Promise<Action[]> {
+    let sql = `SELECT ${COLUMNS} FROM actions WHERE workspace_id = ?`;
+    const params: (string | null)[] = [workspaceId];
+
+    if (filter) {
+      if (filter.projectId !== undefined) {
+        if (filter.projectId === null) {
+          sql += " AND project_id IS NULL";
+        } else {
+          sql += " AND project_id = ?";
+          params.push(filter.projectId);
+        }
+      }
+      if (filter.goalId !== undefined) {
+        if (filter.goalId === null) {
+          sql += " AND goal_id IS NULL";
+        } else {
+          sql += " AND goal_id = ?";
+          params.push(filter.goalId);
+        }
+      }
+      if (filter.standalone) {
+        sql += " AND project_id IS NULL AND goal_id IS NULL";
+      }
+      if (filter.status !== undefined) {
+        sql += " AND status = ?";
+        params.push(filter.status);
+      }
+      if (!filter.includeArchived) {
+        sql += " AND archived_at IS NULL";
+      }
+    } else {
+      sql += " AND archived_at IS NULL";
+    }
+
+    sql += " ORDER BY created_at ASC";
+    const rows = this.connection.db.prepare(sql).all(...params) as unknown as ActionRow[];
+    return rows.map(mapAction);
+  }
+
   async listByGoal(goalId: string): Promise<Action[]> {
     const stmt = this.connection.db.prepare(
-      `SELECT id, goal_id, milestone_id, title, description, status,
-              created_at, updated_at, completed_at, archived_at
-       FROM actions WHERE goal_id = ? ORDER BY created_at ASC`
+      `SELECT ${COLUMNS} FROM actions WHERE goal_id = ? ORDER BY created_at ASC`
     );
     const rows = stmt.all(goalId) as unknown as ActionRow[];
     return rows.map(mapAction);
   }
 
-  async listByMilestone(milestoneId: string): Promise<Action[]> {
+  async listByProject(projectId: string): Promise<Action[]> {
     const stmt = this.connection.db.prepare(
-      `SELECT id, goal_id, milestone_id, title, description, status,
-              created_at, updated_at, completed_at, archived_at
-       FROM actions WHERE milestone_id = ? ORDER BY created_at ASC`
+      `SELECT ${COLUMNS} FROM actions WHERE project_id = ? ORDER BY created_at ASC`
     );
-    const rows = stmt.all(milestoneId) as unknown as ActionRow[];
+    const rows = stmt.all(projectId) as unknown as ActionRow[];
     return rows.map(mapAction);
   }
 
@@ -151,23 +229,69 @@ export class SqliteActionRepository implements ActionRepository {
           ? null
           : input.description.trim()
         : existing.description;
+    const projectId = input.projectId !== undefined ? input.projectId : existing.projectId;
+    const goalId = input.goalId !== undefined ? input.goalId : existing.goalId;
+    const priority = input.priority ?? existing.priority;
+    const dueDate =
+      input.dueDate !== undefined
+        ? input.dueDate === null || input.dueDate.trim() === ""
+          ? null
+          : input.dueDate.trim()
+        : existing.dueDate;
+    const scheduledDate =
+      input.scheduledDate !== undefined
+        ? input.scheduledDate === null || input.scheduledDate.trim() === ""
+          ? null
+          : input.scheduledDate.trim()
+        : existing.scheduledDate;
+    const estimatedDurationMinutes =
+      input.estimatedDurationMinutes !== undefined
+        ? input.estimatedDurationMinutes
+        : existing.estimatedDurationMinutes;
+    const recurrenceRule =
+      input.recurrenceRule !== undefined
+        ? input.recurrenceRule === null || input.recurrenceRule.trim() === ""
+          ? null
+          : input.recurrenceRule.trim()
+        : existing.recurrenceRule;
+    const archivedAt =
+      input.archivedAt !== undefined ? input.archivedAt : existing.archivedAt;
 
     const stmt = this.connection.db.prepare(
-      "UPDATE actions SET title = ?, description = ?, updated_at = ? WHERE id = ?"
+      `UPDATE actions
+       SET project_id = ?, goal_id = ?, title = ?, description = ?, priority = ?,
+           due_date = ?, scheduled_date = ?, estimated_duration_minutes = ?,
+           recurrence_rule = ?, archived_at = ?, updated_at = ?
+       WHERE id = ?`
     );
-    stmt.run(title, description, now, actionId);
-
-    return {
-      id: existing.id,
-      goalId: existing.goalId,
-      milestoneId: existing.milestoneId,
+    stmt.run(
+      projectId,
+      goalId,
       title,
       description,
-      status: existing.status,
-      createdAt: existing.createdAt,
-      updatedAt: now,
-      completedAt: existing.completedAt,
-      archivedAt: existing.archivedAt
+      priority,
+      dueDate,
+      scheduledDate,
+      estimatedDurationMinutes,
+      recurrenceRule,
+      archivedAt,
+      now,
+      actionId
+    );
+
+    return {
+      ...existing,
+      projectId,
+      goalId,
+      title,
+      description,
+      priority,
+      dueDate,
+      scheduledDate,
+      estimatedDurationMinutes,
+      recurrenceRule,
+      archivedAt,
+      updatedAt: now
     };
   }
 
@@ -188,17 +312,18 @@ export class SqliteActionRepository implements ActionRepository {
     stmt.run(status, completedAt, now, actionId);
 
     return {
-      id: existing.id,
-      goalId: existing.goalId,
-      milestoneId: existing.milestoneId,
-      title: existing.title,
-      description: existing.description,
+      ...existing,
       status,
-      createdAt: existing.createdAt,
-      updatedAt: now,
       completedAt,
-      archivedAt: existing.archivedAt
+      updatedAt: now
     };
+  }
+
+  async delete(actionId: string): Promise<boolean> {
+    const result = this.connection.db
+      .prepare("DELETE FROM actions WHERE id = ?")
+      .run(actionId);
+    return Number(result.changes) > 0;
   }
 
   async saveExecution(
