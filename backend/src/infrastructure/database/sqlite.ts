@@ -41,7 +41,24 @@ export function createSqliteDatabase(options: SqliteOptions = {}): DatabaseConne
   // Create missing tables first, then migrate any legacy tables, then create indexes.
   db.exec(SCHEMA_SQL);
   migrateMultipleWorkspaces(db);
-  migrateLegacyDomainStructure(db);
+  const schemaMismatch = missingDomainColumns(db);
+  if (Object.keys(schemaMismatch).length > 0) {
+    console.warn("[sqlite.migration] incomplete domain schema detected", JSON.stringify({
+      missingColumns: schemaMismatch
+    }));
+  }
+  try {
+    migrateLegacyDomainStructure(db);
+  } catch (error) {
+    const err = error instanceof Error ? error : new Error(String(error));
+    console.error("[sqlite.migration] domain migration failed", JSON.stringify({
+      errorClass: err.name,
+      errorMessage: err.message,
+      stack: err.stack,
+      missingColumns: schemaMismatch
+    }));
+    throw error;
+  }
   db.exec(INDEXES_SQL);
   db.exec(DOMAIN_GUARDS_SQL);
 
@@ -181,6 +198,38 @@ interface LegacyActionRow {
   archived_at: string | null;
 }
 
+const REQUIRED_DOMAIN_COLUMNS: Record<string, readonly string[]> = {
+  goals: [
+    "id", "workspace_id", "title", "description", "category", "success_criteria",
+    "target_date", "status", "priority_tier", "time_allocation_weight",
+    "created_at", "updated_at", "archived_at"
+  ],
+  projects: [
+    "id", "workspace_id", "goal_id", "name", "description", "status",
+    "start_date", "deadline", "created_at", "updated_at", "archived_at"
+  ],
+  milestones: [
+    "id", "workspace_id", "goal_id", "project_id", "title", "description",
+    "completion_criteria", "target_date", "status", "created_at", "updated_at", "completed_at"
+  ],
+  actions: [
+    "id", "workspace_id", "project_id", "goal_id", "title", "description",
+    "status", "priority", "due_date", "scheduled_date", "estimated_duration_minutes",
+    "recurrence_rule", "created_at", "updated_at", "completed_at", "archived_at"
+  ]
+};
+
+function missingDomainColumns(db: DatabaseSync): Record<string, string[]> {
+  return Object.fromEntries(
+    Object.entries(REQUIRED_DOMAIN_COLUMNS)
+      .map(([table, required]) => {
+        const present = tableColumns(db, table);
+        return [table, required.filter((column) => !present.has(column))] as const;
+      })
+      .filter(([, missing]) => missing.length > 0)
+  );
+}
+
 /**
  * Safely migrates legacy schemas (where Goals lived under Projects and had recursive parent_goal_id,
  * Milestones only belonged to Goals, and Actions required goal_id without workspace_id or project_id)
@@ -188,20 +237,13 @@ interface LegacyActionRow {
  */
 function migrateLegacyDomainStructure(db: DatabaseSync): void {
   const goalCols = tableColumns(db, "goals");
-  const projectCols = tableColumns(db, "projects");
-  const milestoneCols = tableColumns(db, "milestones");
   const actionCols = tableColumns(db, "actions");
 
   const needsDomainMigration =
     goalCols.has("parent_goal_id") ||
     goalCols.has("project_id") ||
-    !goalCols.has("priority_tier") ||
-    !projectCols.has("goal_id") ||
-    !milestoneCols.has("project_id") ||
-    !milestoneCols.has("workspace_id") ||
-    !actionCols.has("workspace_id") ||
-    !actionCols.has("project_id") ||
-    actionCols.has("milestone_id");
+    actionCols.has("milestone_id") ||
+    Object.keys(missingDomainColumns(db)).length > 0;
 
   if (!needsDomainMigration) return;
 

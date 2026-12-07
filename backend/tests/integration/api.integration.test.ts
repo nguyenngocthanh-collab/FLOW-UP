@@ -339,6 +339,84 @@ describe("FLOW-UP Backend API Integration Tests", () => {
     expect(projects.status).toBe(404);
   });
 
+  it("serves Workspace overview and both Project access endpoints from SQLite", async () => {
+    const headers = {
+      Authorization: `Bearer ${userA.token}`,
+      "Content-Type": "application/json"
+    };
+    const workspaceResponse = await request("POST", "/api/workspaces", {
+      headers,
+      body: JSON.stringify({ name: "Project storage regression" })
+    });
+    expect(workspaceResponse.status).toBe(201);
+    const workspace = await workspaceResponse.json<{ data: { id: string } }>();
+    const scopedHeaders = { ...headers, "X-Workspace-Id": workspace.data.id };
+
+    const goalResponse = await request("POST", "/api/goals", {
+      headers: scopedHeaders,
+      body: JSON.stringify({ title: "Regression goal" })
+    });
+    expect(goalResponse.status).toBe(201);
+    const goal = await goalResponse.json<{ data: { id: string } }>();
+
+    const linkedResponse = await request("POST", "/api/projects", {
+      headers: scopedHeaders,
+      body: JSON.stringify({ name: "Linked project", goalId: goal.data.id })
+    });
+    const independentResponse = await request("POST", "/api/projects", {
+      headers: scopedHeaders,
+      body: JSON.stringify({ name: "Independent project" })
+    });
+    expect(linkedResponse.status).toBe(201);
+    expect(independentResponse.status).toBe(201);
+    const linked = await linkedResponse.json<{ data: { id: string; goalId: string } }>();
+    const independent = await independentResponse.json<{ data: { id: string; goalId: string | null } }>();
+    expect(linked.data.goalId).toBe(goal.data.id);
+    expect(independent.data.goalId).toBeNull();
+
+    const actionResponse = await request("POST", "/api/actions", {
+      headers: scopedHeaders,
+      body: JSON.stringify({ title: "Regression project action", projectId: linked.data.id })
+    });
+    const milestoneResponse = await request("POST", "/api/milestones", {
+      headers: scopedHeaders,
+      body: JSON.stringify({ title: "Regression project milestone", projectId: linked.data.id })
+    });
+    expect(actionResponse.status).toBe(201);
+    expect(milestoneResponse.status).toBe(201);
+    const action = await actionResponse.json<{ data: { id: string; projectId: string } }>();
+    const milestone = await milestoneResponse.json<{ data: { id: string; projectId: string } }>();
+
+    const overviewResponse = await request("GET", "/api/workspaces/overview", { headers: scopedHeaders });
+    expect(overviewResponse.status).toBe(200);
+    const overview = await overviewResponse.json<{ success: boolean; data: { workspace: { id: string }; projects: Array<{ id: string; goalId: string | null }> } }>();
+    expect(overview.success).toBe(true);
+    expect(overview.data.workspace.id).toBe(workspace.data.id);
+    expect(overview.data.projects.map((project) => project.id)).toEqual(expect.arrayContaining([linked.data.id, independent.data.id]));
+
+    const actionListResponse = await request("GET", `/api/projects/${linked.data.id}/actions`, { headers: scopedHeaders });
+    expect(actionListResponse.status).toBe(200);
+    const listedActions = await actionListResponse.json<{ data: Array<{ id: string; projectId: string }> }>();
+    expect(listedActions.data).toContainEqual(expect.objectContaining({ id: action.data.id, projectId: linked.data.id }));
+
+    const milestoneListResponse = await request("GET", `/api/projects/${linked.data.id}/milestones`, { headers: scopedHeaders });
+    expect(milestoneListResponse.status).toBe(200);
+    const listedMilestones = await milestoneListResponse.json<{ data: Array<{ id: string; projectId: string }> }>();
+    expect(listedMilestones.data).toContainEqual(expect.objectContaining({ id: milestone.data.id, projectId: linked.data.id }));
+
+    for (const [projectId, expectedGoalId] of [[linked.data.id, goal.data.id], [independent.data.id, null]] as const) {
+      const projectResponse = await request("GET", `/api/projects/${projectId}`, { headers: scopedHeaders });
+      expect(projectResponse.status).toBe(200);
+      const project = await projectResponse.json<{ data: { id: string; goalId: string | null } }>();
+      expect(project.data).toMatchObject({ id: projectId, goalId: expectedGoalId });
+
+      const projectOverviewResponse = await request("GET", `/api/projects/${projectId}/overview`, { headers: scopedHeaders });
+      expect(projectOverviewResponse.status).toBe(200);
+      const projectOverview = await projectOverviewResponse.json<{ data: { project: { id: string; goalId: string | null } } }>();
+      expect(projectOverview.data.project).toMatchObject({ id: projectId, goalId: expectedGoalId });
+    }
+  });
+
   // FLOW 4: Create and retrieve Goal & Goal-Project relationship (without nested Child Goals)
   let createdGoalId: string;
   let testProjectId: string;

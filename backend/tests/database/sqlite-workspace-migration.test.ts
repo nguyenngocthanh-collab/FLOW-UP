@@ -94,6 +94,106 @@ describe("SQLite database migrations", () => {
     }
   });
 
+  it("repairs a partially migrated domain schema when Project columns are missing", () => {
+    directory = fs.mkdtempSync(path.join(os.tmpdir(), "flow-up-partial-domain-"));
+    const dbPath = path.join(directory, "partial-domain.db");
+    const partial = new DatabaseSync(dbPath);
+    // Every sentinel checked by the old migration predicate is present. Missing
+    // repository columns are the only signal that should trigger this rebuild.
+    partial.exec(`
+      PRAGMA foreign_keys = ON;
+      CREATE TABLE workspaces (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE TABLE goals (
+        id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        title TEXT NOT NULL, description TEXT, category TEXT, success_criteria TEXT, target_date TEXT,
+        status TEXT NOT NULL DEFAULT 'ACTIVE', priority_tier TEXT NOT NULL DEFAULT 'TIER_1', time_allocation_weight INTEGER,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL, archived_at TEXT
+      );
+      CREATE TABLE projects (
+        id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        goal_id TEXT REFERENCES goals(id) ON DELETE SET NULL, name TEXT NOT NULL,
+        description TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+      );
+      CREATE TABLE milestones (
+        id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        goal_id TEXT REFERENCES goals(id) ON DELETE CASCADE,
+        project_id TEXT REFERENCES projects(id) ON DELETE CASCADE, title TEXT NOT NULL,
+        description TEXT, target_date TEXT, status TEXT NOT NULL DEFAULT 'PENDING',
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL, completed_at TEXT
+      );
+      CREATE TABLE actions (
+        id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+        goal_id TEXT REFERENCES goals(id) ON DELETE SET NULL, title TEXT NOT NULL,
+        description TEXT, status TEXT NOT NULL DEFAULT 'TODO', priority TEXT NOT NULL DEFAULT 'MEDIUM',
+        due_date TEXT, scheduled_date TEXT, estimated_duration_minutes INTEGER,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+        completed_at TEXT, archived_at TEXT
+      );
+      CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at TEXT NOT NULL);
+      INSERT INTO workspaces VALUES ('ws-partial', 'user-partial', 'Partial', '2026-01-01', '2026-01-01');
+      INSERT INTO goals VALUES ('goal-partial', 'ws-partial', 'Goal', NULL, NULL, NULL, NULL, 'ACTIVE', 'TIER_1', NULL, '2026-01-01', '2026-01-01', NULL);
+      INSERT INTO projects VALUES ('project-partial', 'ws-partial', 'goal-partial', 'Kept project', 'kept description', '2026-01-01', '2026-01-02');
+      INSERT INTO milestones (id, workspace_id, goal_id, project_id, title, description, target_date, status, created_at, updated_at, completed_at)
+        VALUES ('milestone-partial', 'ws-partial', NULL, 'project-partial', 'Project checkpoint', NULL, NULL, 'PENDING', '2026-01-03', '2026-01-03', NULL);
+      INSERT INTO actions (id, workspace_id, project_id, goal_id, title, description, status, priority, due_date, scheduled_date, estimated_duration_minutes, created_at, updated_at, completed_at, archived_at)
+        VALUES ('action-partial', 'ws-partial', 'project-partial', NULL, 'Project action', NULL, 'TODO', 'HIGH', NULL, NULL, 30, '2026-01-04', '2026-01-04', NULL, NULL);
+    `);
+    partial.close();
+
+    const connection = createSqliteDatabase({ dbPath });
+    try {
+      const db = connection.db;
+      const expectedColumns: Record<string, string[]> = {
+        projects: ["status", "start_date", "deadline", "archived_at"],
+        milestones: ["completion_criteria"],
+        actions: ["recurrence_rule"]
+      };
+      for (const [table, expected] of Object.entries(expectedColumns)) {
+        const columns = new Set((db.prepare(`PRAGMA table_info('${table}')`).all() as Array<{ name: string }>).map((column) => column.name));
+        for (const column of expected) expect(columns.has(column), `${table}.${column}`).toBe(true);
+      }
+
+      expect(db.prepare("SELECT id, workspace_id, goal_id, name, status, start_date, deadline, archived_at FROM projects WHERE id = 'project-partial'").get()).toEqual({
+        id: "project-partial", workspace_id: "ws-partial", goal_id: "goal-partial", name: "Kept project",
+        status: "ACTIVE", start_date: null, deadline: null, archived_at: null
+      });
+      expect(db.prepare("SELECT id, workspace_id, project_id FROM actions WHERE id = 'action-partial'").get()).toEqual({
+        id: "action-partial", workspace_id: "ws-partial", project_id: "project-partial"
+      });
+      expect(db.prepare("SELECT id, workspace_id, project_id FROM milestones WHERE id = 'milestone-partial'").get()).toEqual({
+        id: "milestone-partial", workspace_id: "ws-partial", project_id: "project-partial"
+      });
+      expect(db.prepare("SELECT id, title FROM goals WHERE id = 'goal-partial'").get()).toEqual({ id: "goal-partial", title: "Goal" });
+      expect(db.prepare("SELECT version FROM schema_migrations WHERE version = '2_domain_restructure'").get()).toBeDefined();
+      expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_projects_goal_id'").get()).toBeDefined();
+      const domainTriggers = db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'").all() as Array<{ name: string }>;
+      expect(domainTriggers.map((trigger) => trigger.name)).toEqual(expect.arrayContaining([
+        "guard_project_goal_workspace_insert",
+        "guard_project_goal_workspace_update",
+        "guard_action_parent_insert",
+        "guard_action_parent_update",
+        "guard_milestone_parent_insert",
+        "guard_milestone_parent_update"
+      ]));
+      expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+      expect(db.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
+
+      // Reinitializing an already upgraded copy is idempotent and keeps each row.
+      connection.close();
+      const reopened = createSqliteDatabase({ dbPath });
+      try {
+        expect(reopened.db.prepare("SELECT count(*) AS count FROM projects WHERE id = 'project-partial'").get()).toEqual({ count: 1 });
+        expect(reopened.db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+      } finally {
+        reopened.close();
+      }
+    } catch (error) {
+      try { connection.close(); } catch { /* already closed */ }
+      throw error;
+    }
+  });
+
   it("enforces parent ownership and exclusive parent rules in SQLite", () => {
     const connection = createSqliteDatabase();
     const db = connection.db;

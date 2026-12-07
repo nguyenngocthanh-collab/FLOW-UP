@@ -54,6 +54,23 @@ function normalizePersistenceError<T>(
   return failure(fallback);
 }
 
+function logPersistenceDiagnostic(
+  operation: string,
+  repositoryMethod: string,
+  error: unknown
+): void {
+  const err = error instanceof Error ? error : new Error(String(error));
+  // Keep persistence details in backend logs only. Never include user input,
+  // identifiers, credentials, or the exception in the API response.
+  console.error("[workspace.persistence]", JSON.stringify({
+    operation,
+    repositoryMethod,
+    errorClass: err.name,
+    errorMessage: err.message,
+    stack: err.stack
+  }));
+}
+
 function cleanOptional(value: string | null | undefined): string | null | undefined {
   if (value === undefined) return undefined;
   if (value === null) return null;
@@ -79,6 +96,11 @@ export function createWorkspaceService(
       }
       return workspace ? success(workspace) : failure("WORKSPACE_NOT_FOUND");
     } catch (error) {
+      logPersistenceDiagnostic(
+        "resolveWorkspace",
+        user.workspaceId ? "repository.findWorkspaceById" : "repository.findWorkspaceByUserId",
+        error
+      );
       return normalizePersistenceError(error, "WORKSPACE_PROVIDER_ERROR");
     }
   }
@@ -90,10 +112,14 @@ export function createWorkspaceService(
     if (!isTrustedUser(user)) return failure("WORKSPACE_UNAUTHENTICATED");
     if (!projectId || !projectId.trim()) return failure("PROJECT_NOT_FOUND");
 
+    let repositoryMethod = "repository.findProjectById";
     try {
       const project = await repository.findProjectById(projectId);
       if (!project) return failure("PROJECT_NOT_FOUND");
 
+      repositoryMethod = user.workspaceId
+        ? "repository.findWorkspaceById"
+        : "repository.findWorkspaceByUserId";
       const workspace = user.workspaceId
         ? await repository.findWorkspaceById(user.workspaceId)
         : await repository.findWorkspaceByUserId(user.userId);
@@ -106,6 +132,7 @@ export function createWorkspaceService(
 
       return success(project);
     } catch (error) {
+      logPersistenceDiagnostic("resolveOwnedProject", repositoryMethod, error);
       return normalizePersistenceError(error, "WORKSPACE_PROVIDER_ERROR");
     }
   }
@@ -177,16 +204,19 @@ export function createWorkspaceService(
       const workspaceResult = await resolveWorkspace(user);
       if (!workspaceResult.success) return workspaceResult;
 
+      let repositoryMethod = "repository.listProjectsByWorkspaceId";
       try {
         const projects = await repository.listProjectsByWorkspaceId(
           workspaceResult.data.id
         );
 
-        const goalSummary = goalReader
-          ? {
-              goalCount: await goalReader.getGoalCount(workspaceResult.data.id)
-            }
-          : null;
+        let goalSummary: WorkspaceOverview["goalSummary"] = null;
+        if (goalReader) {
+          repositoryMethod = "goalReader.getGoalCount";
+          goalSummary = {
+            goalCount: await goalReader.getGoalCount(workspaceResult.data.id)
+          };
+        }
 
         return success({
           workspace: workspaceResult.data,
@@ -194,6 +224,7 @@ export function createWorkspaceService(
           goalSummary
         });
       } catch (error) {
+        logPersistenceDiagnostic("getWorkspaceOverview", repositoryMethod, error);
         return normalizePersistenceError(error, "WORKSPACE_PROVIDER_ERROR");
       }
     },
