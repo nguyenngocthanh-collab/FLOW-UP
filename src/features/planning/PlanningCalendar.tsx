@@ -6,6 +6,8 @@ import './planning.css';
 
 type CalendarView = 'month' | 'week' | 'day';
 type ScheduleDraft = { actionId: string; schedule?: Schedule; date: string; start: string; end: string };
+type ExpansionDirection = 'right-down' | 'left-down' | 'right-up' | 'left-up';
+type FloatingDate = { date: string; left: number; top: number; width: number; height: number; direction: ExpansionDirection; phase: 'opening' | 'open' | 'closing' };
 const HOUR_HEIGHT = 56;
 const HOURS = Array.from({ length: 24 }, (_, hour) => hour);
 
@@ -67,6 +69,40 @@ function layoutEvents(items: Schedule[], day: string) {
   return positioned.map((event) => ({ ...event, lanes: laneEnds.length }));
 }
 
+function floatingDateBounds(viewport: DOMRect, cell: DOMRect, date: string, desiredWidth = 520, desiredHeight = 460) {
+  const left = cell.left - viewport.left; const right = cell.right - viewport.left;
+  const top = cell.top - viewport.top; const bottom = cell.bottom - viewport.top;
+  const width = viewport.width; const height = viewport.height;
+  const centerX = (left + right) / 2; const centerY = (top + bottom) / 2;
+  const preferred: ExpansionDirection = centerY <= height / 2
+    ? centerX <= width / 2 ? 'right-down' : 'left-down'
+    : centerX <= width / 2 ? 'right-up' : 'left-up';
+  const centerRegion = centerX >= width * 0.33 && centerX <= width * 0.67 && centerY >= height * 0.33 && centerY <= height * 0.67;
+  const candidates: ExpansionDirection[] = ['right-down', 'left-down', 'right-up', 'left-up'];
+  const available = (direction: ExpansionDirection) => ({
+    width: direction.startsWith('right') ? width - left : right,
+    height: direction.endsWith('down') ? height - top : bottom,
+  });
+  const preferredSpace = available(preferred);
+  const preferredFits = preferredSpace.width >= Math.min(desiredWidth, width * 0.62) && preferredSpace.height >= Math.min(desiredHeight, height * 0.62);
+  const direction = preferredFits && !centerRegion ? preferred : candidates.reduce((best, candidate) => {
+    const size = available(candidate); const bestSize = available(best);
+    return Math.min(size.width, desiredWidth) * Math.min(size.height, desiredHeight)
+      > Math.min(bestSize.width, desiredWidth) * Math.min(bestSize.height, desiredHeight) ? candidate : best;
+  }, preferred);
+  const space = available(direction);
+  const cardWidth = Math.max(Math.min(cell.width, width), Math.min(desiredWidth, space.width));
+  const cardHeight = Math.max(Math.min(cell.height, height), Math.min(desiredHeight, space.height));
+  return {
+    direction,
+    left: direction.startsWith('right') ? left : right - cardWidth,
+    top: direction.endsWith('down') ? top : bottom - cardHeight,
+    width: cardWidth,
+    height: cardHeight,
+    date,
+  };
+}
+
 export function PlanningCalendar({
   actions, goals, projects, actionsLoaded, actionsLoadError, initialDate, onRefreshActions,
   onOpenGoal, onLogExecution,
@@ -78,7 +114,13 @@ export function PlanningCalendar({
   const [view, setView] = useState<CalendarView>('week');
   const [selectedDate, setSelectedDate] = useState(initialDate);
   const [expandedDate, setExpandedDate] = useState<string | null>(null);
+  const [floatingDate, setFloatingDate] = useState<FloatingDate | null>(null);
   const [contextOpen, setContextOpen] = useState(true);
+  const monthViewportRef = useRef<HTMLDivElement>(null);
+  const monthCellRefs = useRef(new Map<string, HTMLElement>());
+  const floatingDateRef = useRef<HTMLElement>(null);
+  const focusOnExpansion = useRef(false);
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const range = useMemo(() => dateRange(selectedDate, view), [selectedDate, view]);
   const [schedules, setSchedules] = useState<Schedule[]>([]);
   const [loading, setLoading] = useState(true);
@@ -88,6 +130,85 @@ export function PlanningCalendar({
   const [saving, setSaving] = useState(false);
   const [savingAction, setSavingAction] = useState<string | null>(null);
   const requestSequence = useRef(0);
+
+  const measuredFloatingBounds = useCallback((date: string) => {
+    const viewport = monthViewportRef.current?.getBoundingClientRect();
+    const cell = monthCellRefs.current.get(date)?.getBoundingClientRect();
+    return viewport && cell ? floatingDateBounds(viewport, cell, date) : null;
+  }, []);
+  const toggleExpandedDate = useCallback((date: string, focusCard = false) => {
+    const reduceMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    setSelectedDate(date);
+    if (closeTimer.current) clearTimeout(closeTimer.current);
+    if (expandedDate === date) {
+      focusOnExpansion.current = false;
+      setExpandedDate(null);
+      const cell = monthCellRefs.current.get(date)?.getBoundingClientRect();
+      const viewport = monthViewportRef.current?.getBoundingClientRect();
+      if (cell && viewport) setFloatingDate((current) => current ? {
+        ...current, left: cell.left - viewport.left, top: cell.top - viewport.top,
+        width: cell.width, height: cell.height, phase: 'closing',
+      } : null);
+      closeTimer.current = setTimeout(() => {
+        setFloatingDate(null);
+        monthCellRefs.current.get(date)?.querySelector<HTMLButtonElement>('.calendar-date__number')?.focus();
+      }, reduceMotion ? 0 : 340);
+      return;
+    }
+    focusOnExpansion.current = focusCard;
+    setExpandedDate(date);
+    const target = measuredFloatingBounds(date);
+    if (!target) return;
+    setFloatingDate((current) => {
+      if (current && current.phase !== 'closing') return { ...target, phase: 'opening' };
+      const cell = monthCellRefs.current.get(date)?.getBoundingClientRect();
+      const viewport = monthViewportRef.current?.getBoundingClientRect();
+      return cell && viewport ? {
+        ...target, left: cell.left - viewport.left, top: cell.top - viewport.top,
+        width: cell.width, height: cell.height, phase: 'opening',
+      } : { ...target, phase: 'opening' };
+    });
+    const finishOpening = () => setFloatingDate((current) => current?.date === date && current.phase === 'opening' ? { ...current, ...target, phase: 'open' } : current);
+    if (reduceMotion) finishOpening();
+    else if (typeof requestAnimationFrame === 'function') requestAnimationFrame(finishOpening);
+    else setTimeout(finishOpening, 0);
+  }, [expandedDate, measuredFloatingBounds]);
+  useEffect(() => () => { if (closeTimer.current) clearTimeout(closeTimer.current); }, []);
+  useEffect(() => {
+    const activeDate = floatingDate?.date;
+    const phase = floatingDate?.phase;
+    if (!activeDate || phase === 'closing') return;
+    const date = activeDate;
+    const reposition = () => {
+      const target = measuredFloatingBounds(date);
+      if (target) setFloatingDate((current) => current?.date === date ? { ...current, ...target } : current);
+    };
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(reposition);
+    if (observer && monthViewportRef.current) observer.observe(monthViewportRef.current);
+    if (observer) {
+      const cell = monthCellRefs.current.get(date);
+      if (cell) observer.observe(cell);
+    }
+    window.addEventListener('resize', reposition);
+    return () => { observer?.disconnect(); window.removeEventListener('resize', reposition); };
+  }, [floatingDate?.date, floatingDate?.phase, contextOpen, view, measuredFloatingBounds]);
+  useEffect(() => {
+    const date = floatingDate?.date;
+    const phase = floatingDate?.phase;
+    if (!date || phase === 'closing') return;
+    const activeDate: string = date;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') toggleExpandedDate(activeDate);
+    }
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [floatingDate?.date, floatingDate?.phase, toggleExpandedDate]);
+  useEffect(() => {
+    if (floatingDate?.phase === 'open' && focusOnExpansion.current) {
+      floatingDateRef.current?.querySelector<HTMLButtonElement>('.calendar-date__collapse')?.focus();
+      focusOnExpansion.current = false;
+    }
+  }, [floatingDate?.date, floatingDate?.phase]);
 
   const refresh = useCallback(async () => {
     const request = ++requestSequence.current;
@@ -120,7 +241,8 @@ export function PlanningCalendar({
     return visibleSchedules.filter((schedule) => scheduleBounds(schedule, date) !== null);
   }
   function movePeriod(offset: number) {
-    setExpandedDate(null);
+    if (closeTimer.current) clearTimeout(closeTimer.current);
+    setExpandedDate(null); setFloatingDate(null);
     if (view === 'month') {
       const date = dateAtNoon(selectedDate); date.setDate(1); date.setMonth(date.getMonth() + offset);
       setSelectedDate(localDate(date));
@@ -228,57 +350,67 @@ export function PlanningCalendar({
         <div className="calendar-toolbar__period">
           <div className="calendar-toolbar__nav" aria-label="Calendar navigation">
             <button className="calendar-icon-button" type="button" onClick={() => movePeriod(-1)} aria-label="Previous period" title="Previous period">‹</button>
-            <button className="calendar-icon-button calendar-icon-button--today" type="button" onClick={() => { setSelectedDate(initialDate); setExpandedDate(null); }} aria-label="Go to today" title="Go to today">Today</button>
+            <button className="calendar-icon-button calendar-icon-button--today" type="button" onClick={() => { if (closeTimer.current) clearTimeout(closeTimer.current); setSelectedDate(initialDate); setExpandedDate(null); setFloatingDate(null); }} aria-label="Go to today" title="Go to today">Today</button>
             <button className="calendar-icon-button" type="button" onClick={() => movePeriod(1)} aria-label="Next period" title="Next period">›</button>
           </div>
           <h2 aria-live="polite">{periodLabel}</h2>
         </div>
         <div className="calendar-toolbar__controls">
           <button type="button" className="calendar-icon-button calendar-context-toggle" onClick={() => setContextOpen((open) => !open)} aria-pressed={!contextOpen} aria-label={contextOpen ? 'Collapse planning context' : 'Expand planning context'} title={contextOpen ? 'Hide planning context' : 'Show planning context'}>{contextOpen ? '⇥' : '⇤'}</button>
-          <div className="calendar-views" role="group" aria-label="Calendar view">{(['month', 'week', 'day'] as const).map((item) => <button type="button" aria-pressed={view === item} className={view === item ? 'calendar-view--active' : ''} key={item} onClick={() => { setView(item); setExpandedDate(null); }}>{item[0].toUpperCase() + item.slice(1)}</button>)}</div>
+          <div className="calendar-views" role="group" aria-label="Calendar view">{(['month', 'week', 'day'] as const).map((item) => <button type="button" aria-pressed={view === item} className={view === item ? 'calendar-view--active' : ''} key={item} onClick={() => { if (closeTimer.current) clearTimeout(closeTimer.current); setView(item); setExpandedDate(null); setFloatingDate(null); }}>{item[0].toUpperCase() + item.slice(1)}</button>)}</div>
         </div>
       </div>
       {loadError && <div className="inline-error" role="alert">Calendar could not load: {loadError} <button type="button" className="text-link" onClick={() => void refresh()}>Try again</button></div>}
       {operationError && <div className="inline-error" role="alert">{operationError}</div>}
       {loading && <p className="calendar-feedback" role="status">Loading schedules…</p>}
       {!loading && !loadError && <>
-        {view === 'month' && <div className={`calendar-month ${expandedDate ? 'calendar-month--expanded' : ''}`}>
+        {view === 'month' && <div className="calendar-month">
           <div className="calendar-month__weekdays">{['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((label) => <span key={label}>{label}</span>)}</div>
-          <div className="calendar-month__weeks" style={{ gridTemplateRows: monthWeeks.map((week) => week.includes(expandedDate ?? '') ? '2fr' : '1fr').join(' ') }}>
-            {monthWeeks.map((week) => {
-              const expandedIndex = week.findIndex((day) => day === expandedDate);
-              return <div className={`calendar-month__week ${expandedIndex >= 0 ? 'calendar-month__week--expanded' : ''}`} key={week[0]}>
-                {week.map((day, dayIndex) => {
+          <div className="calendar-month__viewport" ref={monthViewportRef}>
+            <div className="calendar-month__weeks" style={{ gridTemplateRows: `repeat(${monthWeeks.length}, minmax(0, 1fr))` }}>
+              {monthWeeks.map((week) => <div className="calendar-month__week" key={week[0]}>
+                {week.map((day) => {
                   const items = sessionsFor(day); const expanded = day === expandedDate;
                   const inCurrentMonth = day.slice(0, 7) === selectedDate.slice(0, 7);
-                  const selectedCol = expandedIndex >= 0 && dayIndex > expandedIndex ? dayIndex + 1 : dayIndex;
-                  const cellStyle = expandedIndex >= 0 ? { gridColumn: expanded ? `${expandedIndex + 1} / span 2` : `${selectedCol + 1}` } : undefined;
-                  return <article key={day} style={cellStyle} className={`calendar-date ${day === selectedDate ? 'calendar-date--selected' : ''} ${!inCurrentMonth ? 'calendar-date--outside' : ''} ${expanded ? 'calendar-date--expanded' : ''}`}>
+                  return <article key={day} data-date={day} ref={(node) => { if (node) monthCellRefs.current.set(day, node); else monthCellRefs.current.delete(day); }} className={`calendar-date ${day === selectedDate ? 'calendar-date--selected' : ''} ${!inCurrentMonth ? 'calendar-date--outside' : ''}`}>
                     <header className="calendar-date__heading">
-                      <button type="button" className="calendar-date__number" aria-label={`${expanded ? 'Collapse' : 'Expand'} ${displayDate(day, { weekday: 'long', month: 'long', day: 'numeric' })}`} aria-expanded={expanded} onClick={() => { setSelectedDate(day); setExpandedDate(expanded ? null : day); }}>{dateAtNoon(day).getDate()}</button>
+                      <button type="button" className="calendar-date__number" aria-label={`${expanded ? 'Collapse' : 'Expand'} ${displayDate(day, { weekday: 'long', month: 'long', day: 'numeric' })}`} aria-expanded={expanded} aria-controls={expanded ? `expanded-date-${day}` : undefined} onClick={(event) => toggleExpandedDate(day, event.detail === 0)}>{dateAtNoon(day).getDate()}</button>
                       {day === localDate(new Date()) && <span className="calendar-date__today">Today</span>}
-                      {expanded && <button type="button" className="calendar-icon-button calendar-date__collapse" onClick={() => setExpandedDate(null)} aria-label="Collapse expanded date" title="Collapse date">×</button>}
                     </header>
                     <div className="calendar-date__events">
-                      {expanded ? <>
-                        <span className="calendar-date__full-date">{displayDate(day, { weekday: 'long', month: 'long', day: 'numeric' })}</span>
-                        {items.length ? items.map((item) => scheduleCard(item)) : <p className="calendar-date__empty">No scheduled Actions for this day.</p>}
-                        <details className="calendar-date__add">
-                          <summary>＋ Add schedule</summary>
-                          <div>{unscheduled.length ? unscheduled.map((action) => <button type="button" key={action.id} onClick={() => beginCreate(action, day)}>{action.title}</button>) : <span>No unscheduled Actions available.</span>}</div>
-                        </details>
-                      </> : <>
-                        {items.slice(0, 2).map((item) => {
-                          const action = actions.find((candidate) => candidate.id === item.actionId);
-                          return <button type="button" className={`calendar-month-event ${action?.status === 'COMPLETED' ? 'calendar-month-event--complete' : ''}`} key={item.id} title={`${timeAt(item.startAt)} ${action?.title ?? 'Scheduled Action'}`} onClick={() => { setSelectedDate(day); setExpandedDate(day); }}><time>{timeAt(item.startAt)}</time><strong>{action?.title ?? 'Scheduled Action'}</strong></button>;
-                        })}
-                        {items.length > 2 && <button type="button" className="calendar-date__more" onClick={() => { setSelectedDate(day); setExpandedDate(day); }}>+{items.length - 2} more</button>}
-                      </>}
+                      {items.slice(0, 2).map((item) => {
+                        const action = actions.find((candidate) => candidate.id === item.actionId);
+                        return <button type="button" className={`calendar-month-event ${action?.status === 'COMPLETED' ? 'calendar-month-event--complete' : ''}`} key={item.id} title={`${timeAt(item.startAt)} ${action?.title ?? 'Scheduled Action'}`} onClick={(event) => toggleExpandedDate(day, event.detail === 0)}><time>{timeAt(item.startAt)}</time><strong>{action?.title ?? 'Scheduled Action'}</strong></button>;
+                      })}
+                      {items.length > 2 && <button type="button" className="calendar-date__more" onClick={(event) => toggleExpandedDate(day, event.detail === 0)}>+{items.length - 2} more</button>}
                     </div>
                   </article>;
                 })}
-              </div>;
-            })}
+              </div>)}
+            </div>
+            {floatingDate && view === 'month' && <article
+              ref={floatingDateRef}
+              id={`expanded-date-${floatingDate.date}`}
+              role="region"
+              aria-label={displayDate(floatingDate.date, { weekday: 'long', month: 'long', day: 'numeric' })}
+              data-phase={floatingDate.phase}
+              className={`calendar-date__floating calendar-date__floating--${floatingDate.direction}`}
+              style={{ left: floatingDate.left, top: floatingDate.top, width: floatingDate.width, height: floatingDate.height }}
+            >
+              <header className="calendar-date__heading">
+                <span className="calendar-date__number" aria-hidden="true">{dateAtNoon(floatingDate.date).getDate()}</span>
+                {floatingDate.date === localDate(new Date()) && <span className="calendar-date__today">Today</span>}
+                <button type="button" className="calendar-icon-button calendar-date__collapse" onClick={() => toggleExpandedDate(floatingDate.date)} aria-label="Collapse expanded date" title="Collapse date">×</button>
+              </header>
+              <div className="calendar-date__floating-content">
+                <span className="calendar-date__full-date">{displayDate(floatingDate.date, { weekday: 'long', month: 'long', day: 'numeric' })}</span>
+                {sessionsFor(floatingDate.date).length ? sessionsFor(floatingDate.date).map((item) => scheduleCard(item)) : <p className="calendar-date__empty">No scheduled Actions for this day.</p>}
+                <details className="calendar-date__add">
+                  <summary>＋ Add schedule</summary>
+                  <div>{unscheduled.length ? unscheduled.map((action) => <button type="button" key={action.id} onClick={() => beginCreate(action, floatingDate.date)}>{action.title}</button>) : <span>No unscheduled Actions available.</span>}</div>
+                </details>
+              </div>
+            </article>}
           </div>
         </div>}
         {view === 'week' && <div className="calendar-timeline calendar-timeline--week" role="group" aria-label="Weekly schedule">{days.map((day, index) => renderTimelineDay(day, index === 0))}</div>}

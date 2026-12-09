@@ -24,17 +24,16 @@
 .calendar-context-toggle { font-size: 18px; }
 .calendar-feedback { margin: 10px 0; color: var(--muted); font-size: 13px; }
 
-/* The month is a stack of real week grids. Expanding a day gives it two of
-   eight columns, while its six neighbors share the remaining six tracks. */
+/* Month cells stay in equal, fixed tracks; the selected date is a sibling overlay. */
 .calendar-month { display: grid; grid-template-rows: 32px minmax(420px, 1fr); min-width: 0; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; background: var(--paper); }
 .calendar-month__weekdays { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); background: var(--soft); }
 .calendar-month__weekdays span { display: flex; align-items: center; padding: 0 9px; color: var(--muted); font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
-.calendar-month__weeks { display: grid; min-height: 0; transition: grid-template-rows .24s ease; }
+.calendar-month__viewport { position: relative; min-width: 0; min-height: 0; }
+.calendar-month__weeks { display: grid; height: 100%; min-height: 0; }
 .calendar-month__week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); min-height: 0; }
-.calendar-month__week--expanded { grid-template-columns: repeat(8, minmax(0, 1fr)); }
 .calendar-date { display: grid; grid-template-rows: auto minmax(0, 1fr); align-content: start; gap: 5px; min-width: 0; min-height: 0; padding: 6px; overflow: hidden; border-top: 1px solid var(--line); border-right: 1px solid var(--line); background: var(--paper); }
 .calendar-date--outside { background: #fafbf9; color: #939c95; }
-.calendar-date--selected:not(.calendar-date--expanded) { background: #fbfdfb; }
+.calendar-date--selected { background: #fbfdfb; }
 .calendar-date__heading { display: flex; align-items: center; gap: 5px; min-height: 25px; }
 .calendar-date__number { display: grid; width: 26px; height: 26px; padding: 0; place-items: center; border: 0; border-radius: 50%; color: inherit; background: transparent; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
 .calendar-date--selected .calendar-date__number, .calendar-date__today { color: white; background: var(--green); }
@@ -45,9 +44,15 @@
 .calendar-month-event strong { overflow: hidden; font-size: 10px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .calendar-month-event--complete { border-left-color: #98a09a; background: var(--soft); }
 .calendar-date__more { justify-self: start; padding: 2px 3px; border: 0; color: var(--green); background: transparent; font: inherit; font-size: 10px; cursor: pointer; }
-.calendar-date--expanded { grid-row: auto; gap: 8px; padding: 9px; border: 1px solid var(--green); box-shadow: inset 0 0 0 1px var(--green); background: var(--paper); }
-.calendar-date--expanded .calendar-date__number { color: white; background: var(--green); }
-.calendar-date--expanded .calendar-date__events { gap: 7px; overflow-y: auto; }
+.calendar-date__floating { position: absolute; z-index: 8; display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 8px; min-width: 0; min-height: 0; padding: 9px; overflow: hidden; border: 1px solid var(--green); border-radius: 12px; color: var(--ink); background: var(--paper); box-shadow: 0 14px 36px rgb(29 48 34 / 22%), 0 3px 9px rgb(29 48 34 / 12%); transition: left .3s cubic-bezier(.22,.75,.25,1), top .3s cubic-bezier(.22,.75,.25,1), width .3s cubic-bezier(.22,.75,.25,1), height .3s cubic-bezier(.22,.75,.25,1), border-radius .3s ease, box-shadow .3s ease; }
+.calendar-date__floating--right-down { transform-origin: top left; }
+.calendar-date__floating--left-down { transform-origin: top right; }
+.calendar-date__floating--right-up { transform-origin: bottom left; }
+.calendar-date__floating--left-up { transform-origin: bottom right; }
+.calendar-date__floating[data-phase='opening'], .calendar-date__floating[data-phase='closing'] { border-radius: 4px; box-shadow: 0 0 0 rgb(29 48 34 / 0%); }
+.calendar-date__floating .calendar-date__number { color: white; background: var(--green); }
+.calendar-date__floating-content { display: grid; align-content: start; gap: 7px; min-width: 0; min-height: 0; overflow: auto; opacity: 1; transform: translateY(0); transition: opacity .18s ease .06s, transform .24s ease .04s; }
+.calendar-date__floating[data-phase='opening'] .calendar-date__floating-content, .calendar-date__floating[data-phase='closing'] .calendar-date__floating-content { opacity: 0; transform: translateY(4px); }
 .calendar-date__full-date { color: var(--muted); font-size: 11px; font-weight: 600; }
 .calendar-date__empty { margin: 4px 0; color: var(--muted); font-size: 12px; }
 .calendar-date__collapse { margin-left: auto; min-width: 27px; width: 27px; height: 27px; font-size: 18px; }
@@ -56,7 +61,6 @@
 .calendar-date__add > div { display: grid; max-height: 120px; overflow: auto; }
 .calendar-date__add button { padding: 5px 2px; border: 0; color: var(--ink); background: transparent; font: inherit; text-align: left; cursor: pointer; }
 .calendar-date__add button:hover { background: var(--soft); }
-.calendar-month--expanded .calendar-date:not(.calendar-date--expanded) .calendar-date__events { opacity: .85; }
 
 /* Week and Day use one shared, scrollable 24-hour timeline. */
 .calendar-timeline { display: grid; grid-template-columns: repeat(7, minmax(116px, 1fr)); max-height: min(72vh, 820px); overflow: auto; border: 1px solid var(--line); border-radius: 9px; background: var(--paper); }
@@ -145,11 +149,11 @@
   .calendar-month-event { padding: 2px; }
   .calendar-month-event time { display: none; }
   .calendar-month-event strong { font-size: 9px; }
-  .calendar-date--expanded { padding: 5px; }
+  .calendar-date__floating { padding: 5px; }
   .calendar-context__list { grid-template-columns: minmax(0, 1fr); }
   .calendar-timeline { grid-template-columns: repeat(7, minmax(120px, 1fr)); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .calendar-month__weeks { transition: none; }
+  .calendar-date__floating, .calendar-date__floating-content { transition: none; }
   .calendar-icon-button { transition: none; }
 }

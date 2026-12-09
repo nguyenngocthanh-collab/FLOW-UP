@@ -256,6 +256,80 @@ describe('FLOW-UP application', () => {
     expect(await screen.findByText('2.5 km')).toBeInTheDocument();
   });
 
+  it('keeps the month grid fixed and chooses an expansion direction from available space', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ success: true, data: [] }) })));
+    let viewportWidth = 700; let viewportHeight = 500;
+    const positions: Record<string, [number, number]> = {
+      '2027-02-01': [0, 0], '2027-02-07': [6, 0], '2027-02-22': [0, 3],
+      '2027-02-28': [6, 3], '2027-02-17': [3, 2],
+    };
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.classList.contains('calendar-month__viewport')) return { left: 100, top: 200, right: 100 + viewportWidth, bottom: 200 + viewportHeight, width: viewportWidth, height: viewportHeight, x: 100, y: 200, toJSON: () => ({}) } as DOMRect;
+      const [column, row] = positions[this.dataset.date ?? ''] ?? [3, 2];
+      const cellWidth = Math.min(100, viewportWidth / 7); const cellHeight = Math.min(120, viewportHeight / 4);
+      const left = 100 + column * cellWidth; const top = 200 + row * cellHeight;
+      return { left, top, right: left + cellWidth, bottom: top + cellHeight, width: cellWidth, height: cellHeight, x: left, y: top, toJSON: () => ({}) } as DOMRect;
+    });
+    const { container } = render(<PlanningCalendar actions={[]} goals={[]} projects={[]} actionsLoaded actionsLoadError={false} initialDate="2027-02-17" onRefreshActions={vi.fn()} onOpenGoal={vi.fn()} onLogExecution={vi.fn()} />);
+    await waitFor(() => expect(screen.queryByText('Loading schedules…')).not.toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Month' }));
+    await waitFor(() => expect(container.querySelectorAll('.calendar-date[data-date]')).toHaveLength(28));
+    const dates = [...container.querySelectorAll<HTMLElement>('.calendar-date[data-date]')];
+    const snapshot = () => dates.map((cell) => {
+      const { left, top, width, height } = cell.getBoundingClientRect();
+      return { date: cell.dataset.date, left, top, width, height, gridColumn: cell.style.gridColumn, gridRow: cell.style.gridRow };
+    });
+    const before = snapshot();
+    const directions = [
+      ['2027-02-01', 'right-down'], ['2027-02-07', 'left-down'],
+      ['2027-02-22', 'right-up'], ['2027-02-28', 'left-up'], ['2027-02-17', 'right-up'],
+    ] as const;
+    for (const [date, direction] of directions) {
+      fireEvent.click(container.querySelector(`[data-date="${date}"] .calendar-date__number`)!);
+      await waitFor(() => expect(container.querySelector('.calendar-date__floating')).toHaveAttribute('data-phase', 'open'));
+      const card = container.querySelector('.calendar-date__floating');
+      expect(card).toHaveClass(`calendar-date__floating--${direction}`);
+      expect(card).toHaveAttribute('role', 'region');
+      const source = container.querySelector<HTMLElement>(`[data-date="${date}"]`)!;
+      const cell = source.getBoundingClientRect(); const viewport = container.querySelector('.calendar-month__viewport')!.getBoundingClientRect();
+      const left = Number.parseFloat((card as HTMLElement).style.left); const top = Number.parseFloat((card as HTMLElement).style.top);
+      const width = Number.parseFloat((card as HTMLElement).style.width); const height = Number.parseFloat((card as HTMLElement).style.height);
+      const anchors: Record<string, [number, number]> = {
+        'right-down': [left, top], 'left-down': [left + width, top],
+        'right-up': [left, top + height], 'left-up': [left + width, top + height],
+      };
+      const expectedAnchors: Record<string, [number, number]> = {
+        'right-down': [cell.left - viewport.left, cell.top - viewport.top],
+        'left-down': [cell.right - viewport.left, cell.top - viewport.top],
+        'right-up': [cell.left - viewport.left, cell.bottom - viewport.top],
+        'left-up': [cell.right - viewport.left, cell.bottom - viewport.top],
+      };
+      expect(anchors[direction][0]).toBeCloseTo(expectedAnchors[direction][0]);
+      expect(anchors[direction][1]).toBeCloseTo(expectedAnchors[direction][1]);
+      expect(snapshot()).toEqual(before);
+    }
+    expect(container.querySelectorAll('.calendar-date[data-date]')).toHaveLength(28);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(container.querySelector('.calendar-date__floating')).toHaveAttribute('data-phase', 'closing');
+    await waitFor(() => expect(container.querySelector('.calendar-date__floating')).toBeNull());
+    fireEvent.click(container.querySelector('[data-date="2027-02-17"] .calendar-date__number')!);
+    await waitFor(() => expect(container.querySelector('.calendar-date__floating')).toHaveAttribute('data-phase', 'open'));
+    viewportWidth = 320; viewportHeight = 260;
+    fireEvent(window, new Event('resize'));
+    await waitFor(() => {
+      const card = container.querySelector<HTMLElement>('.calendar-date__floating');
+      expect(Number.parseFloat(card?.style.width ?? '0')).toBeLessThan(320);
+      expect(Number.parseFloat(card?.style.height ?? '0')).toBeLessThan(260);
+      expect(Number.parseFloat(card?.style.left ?? '0') + Number.parseFloat(card?.style.width ?? '0')).toBeLessThanOrEqual(320);
+      expect(Number.parseFloat(card?.style.top ?? '0') + Number.parseFloat(card?.style.height ?? '0')).toBeLessThanOrEqual(260);
+    });
+    vi.stubGlobal('matchMedia', () => ({ matches: true } as MediaQueryList));
+    fireEvent.click(container.querySelector('[data-date="2027-02-17"] .calendar-date__number')!);
+    await waitFor(() => expect(container.querySelector('.calendar-date__floating')).toBeNull());
+    fireEvent.click(container.querySelector('[data-date="2027-02-17"] .calendar-date__number')!);
+    expect(container.querySelector('.calendar-date__floating')).toHaveAttribute('data-phase', 'open');
+  });
+
   it('loads scheduled work, moves a session, and schedules an open Action from the calendar', async () => {
     const goals = [{ id: 'goal-calendar', title: 'Build a running habit' }] as never[];
     const actions = [
@@ -288,8 +362,11 @@ describe('FLOW-UP application', () => {
     expect(await screen.findByRole('heading', { name: 'tháng 11 năm 2026' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Expand Thứ Tư, 18 tháng 11' }));
     expect(screen.getByRole('button', { name: 'Collapse Thứ Tư, 18 tháng 11' })).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByText('Morning run')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Collapse Thứ Tư, 18 tháng 11' }).closest('article')).toHaveClass('calendar-date--expanded');
+    expect(screen.getAllByText('Morning run')).toHaveLength(2);
+    expect(document.querySelector('.calendar-date__floating')).toHaveAttribute('data-phase', 'open');
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse Thứ Tư, 18 tháng 11' }));
+    expect(screen.getByRole('button', { name: 'Expand Thứ Tư, 18 tháng 11' })).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(screen.getByRole('button', { name: 'Expand Thứ Tư, 18 tháng 11' }));
     fireEvent.click(screen.getByRole('button', { name: 'Expand Thứ Năm, 19 tháng 11' }));
     expect(screen.getByRole('button', { name: 'Collapse Thứ Năm, 19 tháng 11' })).toHaveAttribute('aria-expanded', 'true');
     fireEvent.click(screen.getByRole('button', { name: 'Collapse Thứ Năm, 19 tháng 11' }));
@@ -304,7 +381,7 @@ describe('FLOW-UP application', () => {
     expect(fetch).toHaveBeenCalledWith('/api/planning/schedules/schedule-1', expect.objectContaining({ method: 'PATCH', body: expect.stringContaining('"dailyPlanId":null') }));
 
     fireEvent.click(screen.getByRole('button', { name: 'Schedule' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Add to calendar' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add schedule' }));
     await screen.findByText('2 scheduled');
     expect(fetch).toHaveBeenCalledWith('/api/planning/schedules', expect.objectContaining({ method: 'POST', body: expect.stringContaining('"actionId":"action-open"') }));
   });
