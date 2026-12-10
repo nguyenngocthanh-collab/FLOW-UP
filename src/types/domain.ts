@@ -288,11 +288,14 @@ export interface AgentQuestion {
   options: string[];
   recommendedOption?: string;
   allowCustom: boolean;
+  why?: string;
 }
 
 export interface AgentReceiptItem {
   label: string;
   detail?: string;
+  success?: boolean;
+  error?: string;
 }
 
 export interface AgentUndoRecord {
@@ -306,10 +309,78 @@ export interface AgentUndoRecord {
   shiftedActions: Array<{ actionId: string; dueDate: string | null; scheduledDate: string | null }>;
 }
 
+export interface AgentPreviewItem {
+  actionLabel: string;
+  targetTitle: string;
+  impact?: string;
+}
+
+export interface AgentTradeOffChoice {
+  optionId: string;
+  label: string;
+  rationale: string;
+  impactSummary: string;
+  isRecommended?: boolean;
+  operations: unknown[];
+}
+
+export interface AgentPlanBlueprint {
+  title: string;
+  rationale?: string;
+  expectedOutcome?: string;
+  estimatedResources?: string[];
+  estimatedCosts?: string[];
+  risks?: Array<{ risk: string; mitigation: string }>;
+  assumptions?: string[];
+  milestones?: Array<{ title: string; targetDate?: string | null; completionCriteria?: string }>;
+  measurements?: Array<{ label: string; valueType: string; unit?: string | null; targetValue?: unknown }>;
+  actions?: Array<{ title: string; priority?: string; dueDate?: string | null; estimatedDurationMinutes?: number }>;
+}
+
+export interface AgentCitation {
+  title: string;
+  url: string;
+  snippet?: string;
+}
+
+export interface AgentMemoryUpdate {
+  id?: string;
+  kind: 'USER_CONTEXT' | 'ANALYSIS' | 'DECISION';
+  title: string;
+  summary: string;
+  status: string;
+  impactLevel: 'SOFT' | 'COMMITTED';
+}
+
+export interface ThinkingRecordDTO {
+  id: string;
+  kind: 'USER_CONTEXT' | 'ANALYSIS' | 'DECISION';
+  title: string;
+  summary: string;
+  provenance: 'USER_CONFIRMED' | 'SYSTEM_DERIVED' | 'AI_INFERRED';
+  status: 'DRAFT_INFERRED' | 'CONFIRMED' | 'REVISIT_DUE' | 'SUPERSEDED' | 'ARCHIVED';
+  impactLevel: 'SOFT' | 'COMMITTED';
+  revisitConditions: string[];
+  revisitAfterDate: string | null;
+  updatedAt: string;
+}
+
+export interface CapacityProfileDTO {
+  dailyCapacityMinutes: number;
+  baselineMinutes: number;
+  workStartHour: number;
+  workEndHour: number;
+  maxContinuousMinutes: number;
+  bufferMinutes: number;
+  fatigueSignal: 'NONE' | 'MILD' | 'HIGH';
+  calibrationReasons: string[];
+}
+
 export interface AgentChatResponse {
   status: 'OUT_OF_SCOPE' | 'ASK_QUESTIONS' | 'EXECUTED' | 'NEEDS_CONFIRMATION' | 'INFO';
   reply: string;
-  intent: 'SCHEDULE_ADJUST' | 'GOAL_PLAN' | 'WORKSPACE_SUMMARY' | 'OUT_OF_SCOPE';
+  intent: 'SCHEDULE_ADJUST' | 'GOAL_PLAN' | 'WORKSPACE_SUMMARY' | 'OUT_OF_SCOPE' | 'UNIVERSAL';
+  sessionId?: string;
   contextHint?: string;
   questions?: AgentQuestion[];
   questionContext?: {
@@ -320,6 +391,21 @@ export interface AgentChatResponse {
     summary: string;
     items: AgentReceiptItem[];
     undo: AgentUndoRecord;
+  };
+  receiptId?: string;
+  partialFailure?: boolean;
+  proposalId?: string;
+  preview?: AgentPreviewItem[];
+  choices?: AgentTradeOffChoice[];
+  planBlueprint?: AgentPlanBlueprint;
+  warnings?: string[];
+  assumptions?: string[];
+  citations?: AgentCitation[];
+  memoryUpdates?: AgentMemoryUpdate[];
+  capacitySummary?: {
+    dailyCapacityMinutes: number;
+    fatigueSignal: 'NONE' | 'MILD' | 'HIGH';
+    reasons: string[];
   };
   confirmation?: {
     riskLevel: 'MODERATE' | 'HIGH';

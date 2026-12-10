@@ -374,4 +374,26 @@ export class SqliteActionRepository implements ActionRepository {
     const row = stmt.get(actionId) as ActionExecutionRow | undefined;
     return row ? mapExecution(row) : null;
   }
+
+  async listRecentExecutions(
+    workspaceId: string,
+    sinceIso: string
+  ): Promise<Array<ActionExecutionData & { estimatedDurationMinutes: number | null; dueDate: string | null }>> {
+    const stmt = this.connection.db.prepare(
+      `SELECT e.action_id, e.actual_started_at, e.actual_completed_at, e.actual_duration_minutes,
+              e.execution_note, e.updated_at, a.estimated_duration_minutes, a.due_date
+       FROM action_executions e
+       INNER JOIN actions a ON a.id = e.action_id
+       WHERE a.workspace_id = ? AND e.updated_at >= ?
+       ORDER BY e.updated_at DESC`
+    );
+    const rows = stmt.all(workspaceId, sinceIso) as unknown as Array<
+      ActionExecutionRow & { estimated_duration_minutes: number | null; due_date: string | null }
+    >;
+    return rows.map((row) => ({
+      ...mapExecution(row),
+      estimatedDurationMinutes: row.estimated_duration_minutes ?? null,
+      dueDate: row.due_date ?? null
+    }));
+  }
 }

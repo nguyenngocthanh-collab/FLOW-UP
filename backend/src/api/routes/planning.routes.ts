@@ -201,11 +201,27 @@ export function registerPlanningRoutes(router: Router): void {
     async (ctx) => {
       try {
         const body = (ctx.body ?? {}) as UpdateScheduleInput;
+        const prev = ctx.user?.workspaceId
+          ? await ctx.container.planningService.getSchedule(ctx.user, ctx.params.id).catch(() => null)
+          : null;
         const result = await ctx.container.planningService.updateSchedule(
           ctx.user!,
           ctx.params.id,
           body
         );
+        if (
+          prev &&
+          ctx.user?.workspaceId &&
+          Date.parse(result.startAt) > Date.parse(prev.startAt)
+        ) {
+          ctx.container.executionSignalsService.record({
+            userId: ctx.user.userId,
+            workspaceId: ctx.user.workspaceId,
+            actionId: result.actionId,
+            signalType: "POSTPONED",
+            metadata: { fromStartAt: prev.startAt, toStartAt: result.startAt, source: "manual" },
+          });
+        }
         sendSuccess(ctx.res, result, 200, ctx.corsOrigin);
       } catch (err: unknown) {
         if (err instanceof PlanningError) {

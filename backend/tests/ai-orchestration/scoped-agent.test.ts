@@ -8,17 +8,22 @@ import {
   runScopedAgentTurn,
   undoAgentOperations,
 } from "../../src/modules/ai-orchestration/scoped-agent.service.ts";
-import type { LLMJsonClient } from "../../src/modules/ai-orchestration/model-registry.ts";
+import type { LLMJsonClient, LLMToolTurnResult } from "../../src/modules/ai-orchestration/model-registry.ts";
 import type { AuthenticatedUserContext } from "../../src/modules/auth/auth.types.ts";
 
 const offlineLLM: LLMJsonClient = {
-  provider: "gemini",
-  model: "offline-test",
+  config: { provider: "gemini", model: "offline-test", timeoutMs: 5000 },
   isConfigured: () => false,
-  generateJson: async () => null,
+  generateJson: async () => {
+    throw new Error("Offline");
+  },
+  chatWithTools: async (): Promise<LLMToolTurnResult> => ({
+    toolCalls: [],
+    modelUsed: "offline-test",
+  }),
 };
 
-describe("Scoped AI Agent service", () => {
+describe("Universal Agent Bridge (scoped-agent compatibility)", () => {
   let app: AppInstance;
   let dbPath: string;
   let user: AuthenticatedUserContext;
@@ -54,113 +59,46 @@ describe("Scoped AI Agent service", () => {
     }
   });
 
-  it("politely rejects out-of-scope chitchat prompts", async () => {
+  it("reports honest unavailable message when LLM is unconfigured instead of faking templates", async () => {
     const res = await runScopedAgentTurn(
-      app.container,
-      user,
-      { message: "Kể cho tôi một câu chuyện cười về con mèo đi", lang: "vi", today: "2026-12-10" },
-      offlineLLM,
-    );
-    expect(res.status).toBe("OUT_OF_SCOPE");
-    expect(res.intent).toBe("OUT_OF_SCOPE");
-  });
-
-  it("asks context-aware grill-me questions for 100M VND goal when no income project exists, then executes & undoes cleanly", async () => {
-    const turn1 = await runScopedAgentTurn(
       app.container,
       user,
       { message: "Tôi muốn có 100 triệu cuối năm sau", lang: "vi", today: "2026-12-10" },
       offlineLLM,
     );
-    expect(turn1.status).toBe("ASK_QUESTIONS");
-    expect(turn1.intent).toBe("GOAL_PLAN");
-    expect(turn1.questions && turn1.questions.length).toBeGreaterThanOrEqual(2);
+    expect(res.status).toBe("INFO");
+    expect(res.reply).toMatch(/chưa cấu hình|unavailable/i);
+    expect(res.questions).toBeUndefined();
+  });
 
-    const answers: Record<string, string> = {};
-    for (const q of turn1.questions ?? []) {
-      answers[q.id] = q.options[0];
-    }
-
-    const turn2 = await runScopedAgentTurn(
+  it("executes CREATE_GOAL_TREE and undoes cleanly via owning services", async () => {
+    const exec = await executeAgentOperations(
       app.container,
       user,
-      {
-        message: "Tôi muốn có 100 triệu cuối năm sau",
-        originalPrompt: "Tôi muốn có 100 triệu cuối năm sau",
-        intentHint: "GOAL_PLAN",
-        answers,
-        lang: "vi",
-        today: "2026-12-10",
-      },
-      offlineLLM,
+      [
+        {
+          kind: "CREATE_GOAL_TREE",
+          goal: { title: "Launch FLOW-UP v2", targetDate: "2026-12-31", priorityTier: "TIER_1" },
+          milestones: [{ title: "Beta ready", targetDate: "2026-12-20" }],
+          measurements: [{ label: "Users", valueType: "NUMBER", unit: "users", targetValue: 100 }],
+          actions: [{ title: "Ship agent loop", priority: "HIGH", estimatedDurationMinutes: 60 }],
+        },
+      ],
+      "vi",
+      { agentRepo: app.container.agentRepository },
     );
 
-    expect(["EXECUTED", "NEEDS_CONFIRMATION"]).toContain(turn2.status);
+    expect(exec.succeededCount).toBe(4);
+    expect(exec.failedCount).toBe(0);
+    expect(exec.undo.createdGoalIds.length).toBe(1);
 
-    const undoRecord =
-      turn2.status === "EXECUTED"
-        ? turn2.receipt!.undo
-        : (
-            await executeAgentOperations(
-              app.container,
-              user,
-              turn2.confirmation!.primaryOperations,
-              "vi",
-            )
-          ).undo;
-
-    expect(undoRecord.createdGoalIds.length).toBeGreaterThan(0);
+    const reverted = await undoAgentOperations(app.container, user, exec.undo, app.container.agentRepository);
+    expect(reverted).toBeGreaterThanOrEqual(4);
 
     const goalsAfter = await app.container.goalService.listGoals(user);
     expect(goalsAfter.success).toBe(true);
     if (goalsAfter.success) {
-      expect(goalsAfter.data.some((g) => undoRecord.createdGoalIds.includes(g.id))).toBe(true);
+      expect(goalsAfter.data.some((g) => exec.undo.createdGoalIds.includes(g.id))).toBe(false);
     }
-
-    const reverted = await undoAgentOperations(app.container, user, undoRecord);
-    expect(reverted).toBeGreaterThan(0);
-
-    const goalsAfterUndo = await app.container.goalService.listGoals(user);
-    expect(goalsAfterUndo.success).toBe(true);
-    if (goalsAfterUndo.success) {
-      expect(goalsAfterUndo.data.some((g) => undoRecord.createdGoalIds.includes(g.id))).toBe(false);
-    }
-  });
-
-  it("schedules a sudden mandatory weekend event and relocates conflicting tasks", async () => {
-    const created = await app.container.actionService.createAction(user, {
-      title: "Viết báo cáo tuần",
-      priority: "MEDIUM",
-      estimatedDurationMinutes: 60,
-    });
-    if (!created.success) throw new Error("Failed to create test action");
-    const actionId = created.data.id;
-
-    // Saturday of week 2026-12-10 (Thu) is 2026-12-12
-    const conflictSchedule = await app.container.planningService.createSchedule(user, {
-      actionId,
-      startAt: "2026-12-12T14:00:00.000Z",
-      endAt: "2026-12-12T15:30:00.000Z",
-    });
-
-    const res = await runScopedAgentTurn(
-      app.container,
-      user,
-      {
-        message: "Chiều thứ 7 tuần này tôi có lịch họp khẩn cấp bắt buộc lúc 14h",
-        lang: "vi",
-        today: "2026-12-10",
-      },
-      offlineLLM,
-    );
-
-    expect(["EXECUTED", "ASK_QUESTIONS", "NEEDS_CONFIRMATION"]).toContain(res.status);
-    if (res.status === "EXECUTED") {
-      expect(res.receipt?.undo.createdScheduleIds.length).toBeGreaterThan(0);
-      await undoAgentOperations(app.container, user, res.receipt!.undo);
-    }
-
-    await app.container.planningService.deleteSchedule(user, conflictSchedule.id);
-    await app.container.actionService.deleteAction(user, actionId);
   });
 });

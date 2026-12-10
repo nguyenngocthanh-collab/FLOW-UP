@@ -70,6 +70,14 @@ export class SqliteMeasurementRepository implements MeasurementRepository {
     return result;
   }
 
+  async unarchiveMeasurement(id: string, updatedAt: string): Promise<Measurement> {
+    this.connection.db.prepare("UPDATE measurements SET archived_at = NULL, updated_at = ? WHERE id = ?")
+      .run(updatedAt, id);
+    const result = await this.getMeasurement(id);
+    if (!result) throw new Error("Measurement not found during unarchive.");
+    return result;
+  }
+
   async createRecord(input: Omit<MeasurementRecord, "id">): Promise<MeasurementRecord> {
     const id = randomUUID();
     this.connection.db.prepare(`INSERT INTO measurement_records

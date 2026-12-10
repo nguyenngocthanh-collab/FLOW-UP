@@ -167,6 +167,113 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
   version TEXT PRIMARY KEY,
   applied_at TEXT NOT NULL
 );
+
+-- Universal Adaptive Agent: Persistent Sessions & Messages
+CREATE TABLE IF NOT EXISTS agent_sessions (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  workspace_id TEXT NOT NULL,
+  title TEXT,
+  working_memory_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agent_messages (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+  role TEXT NOT NULL,
+  content_text TEXT NOT NULL,
+  payload_json TEXT,
+  created_at TEXT NOT NULL
+);
+
+-- Server-Owned Proposals & Idempotent Execution Receipts
+CREATE TABLE IF NOT EXISTS agent_proposals (
+  id TEXT PRIMARY KEY,
+  session_id TEXT,
+  user_id TEXT NOT NULL,
+  workspace_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  status TEXT NOT NULL,
+  risk_level TEXT NOT NULL,
+  title TEXT,
+  summary TEXT,
+  impact_json TEXT,
+  options_json TEXT NOT NULL,
+  selected_option_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  expires_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS agent_execution_receipts (
+  id TEXT PRIMARY KEY,
+  session_id TEXT,
+  proposal_id TEXT,
+  user_id TEXT NOT NULL,
+  workspace_id TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  items_json TEXT NOT NULL,
+  undo_payload_json TEXT NOT NULL,
+  reverted_at TEXT,
+  created_at TEXT NOT NULL
+);
+
+-- Thinking & Decision Memory Layer (Independent of Planning)
+CREATE TABLE IF NOT EXISTS agent_thinking_records (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  workspace_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  body_json TEXT NOT NULL DEFAULT '{}',
+  provenance TEXT NOT NULL,
+  status TEXT NOT NULL,
+  impact_level TEXT NOT NULL,
+  revisit_conditions_json TEXT NOT NULL DEFAULT '[]',
+  revisit_after_date TEXT,
+  superseded_by_id TEXT,
+  source_session_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agent_record_links (
+  id TEXT PRIMARY KEY,
+  record_id TEXT NOT NULL REFERENCES agent_thinking_records(id) ON DELETE CASCADE,
+  target_type TEXT NOT NULL,
+  target_id TEXT NOT NULL,
+  relation TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+-- Adaptive Capacity Profiles & Execution Signals
+CREATE TABLE IF NOT EXISTS user_capacity_profiles (
+  user_id TEXT NOT NULL,
+  workspace_id TEXT NOT NULL,
+  daily_capacity_minutes INTEGER NOT NULL,
+  work_start_hour INTEGER NOT NULL,
+  work_end_hour INTEGER NOT NULL,
+  max_continuous_minutes INTEGER NOT NULL,
+  buffer_minutes INTEGER NOT NULL,
+  busy_windows_json TEXT NOT NULL DEFAULT '[]',
+  calibration_meta_json TEXT NOT NULL DEFAULT '{}',
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, workspace_id)
+);
+
+CREATE TABLE IF NOT EXISTS execution_signals (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  workspace_id TEXT NOT NULL,
+  action_id TEXT,
+  goal_id TEXT,
+  signal_type TEXT NOT NULL,
+  metadata_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL
+);
 `;
 
 export const INDEXES_SQL = `
@@ -193,6 +300,22 @@ CREATE INDEX IF NOT EXISTS idx_ai_proposals_user_created
   ON ai_proposals(user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_ai_usage_user_created
   ON ai_usage(user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_agent_sessions_user_ws
+  ON agent_sessions(user_id, workspace_id, updated_at);
+CREATE INDEX IF NOT EXISTS idx_agent_messages_session_created
+  ON agent_messages(session_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_agent_proposals_user_ws
+  ON agent_proposals(user_id, workspace_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_agent_receipts_user_ws
+  ON agent_execution_receipts(user_id, workspace_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_agent_thinking_user_ws
+  ON agent_thinking_records(user_id, workspace_id, kind, status, updated_at);
+CREATE INDEX IF NOT EXISTS idx_agent_links_record
+  ON agent_record_links(record_id);
+CREATE INDEX IF NOT EXISTS idx_agent_links_target
+  ON agent_record_links(target_type, target_id);
+CREATE INDEX IF NOT EXISTS idx_execution_signals_user_ws_created
+  ON execution_signals(user_id, workspace_id, created_at);
 `;
 
 /** Additive guards keep parent links workspace-scoped even when rows bypass services. */

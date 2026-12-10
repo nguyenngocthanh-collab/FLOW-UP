@@ -4,13 +4,15 @@ import type { RouteHandler } from "../types.ts";
 import type { AIOperationType, AIProposalSelection } from "../../modules/ai-orchestration/index.ts";
 import { AIOrchestrationError } from "../../modules/ai-orchestration/index.ts";
 import { analyzeAndPlanSchedule, type CapacitySettings } from "../../modules/planning/smart-scheduler.ts";
+import { DEFAULT_TIMEZONE, normalizeTimezone } from "../../modules/planning/timezone-utils.ts";
 import {
   executeAgentOperations,
-  runScopedAgentTurn,
   undoAgentOperations,
   type AgentOperation,
   type UndoRecord,
-} from "../../modules/ai-orchestration/scoped-agent.service.ts";
+} from "../../modules/ai-orchestration/agent-operations.ts";
+import type { ScreenContextInput } from "../../modules/ai-orchestration/agent-system-prompt.ts";
+import type { ThinkingKind } from "../../modules/ai-orchestration/thinking-memory.types.ts";
 
 function aiStatus(code: string): number {
   if (code === "AI_UNAUTHENTICATED") return 401;
@@ -107,12 +109,23 @@ export function registerAIRoutes(router: Router): void {
         ctx.user!,
         { startDate: "0001-01-01", endDate: "9999-12-31" },
       );
+      const timeZone = normalizeTimezone(typeof body.timezone === "string" ? body.timezone : DEFAULT_TIMEZONE);
+      let calibratedDaily = typeof body.dailyCapacityMinutes === "number" ? body.dailyCapacityMinutes : undefined;
+      if (calibratedDaily === undefined && ctx.user?.workspaceId) {
+        const cap = await ctx.container.adaptiveCapacityEngine.calibrate({
+          userId: ctx.user.userId,
+          workspaceId: ctx.user.workspaceId,
+          actions: actionsRes.data,
+        });
+        calibratedDaily = cap.dailyCapacityMinutes;
+      }
       const settings: Partial<CapacitySettings> = {
-        ...(typeof body.dailyCapacityMinutes === "number" ? { dailyCapacityMinutes: body.dailyCapacityMinutes } : {}),
+        ...(calibratedDaily !== undefined ? { dailyCapacityMinutes: calibratedDaily } : {}),
         ...(typeof body.workStartHour === "number" ? { workStartHour: body.workStartHour } : {}),
         ...(typeof body.workEndHour === "number" ? { workEndHour: body.workEndHour } : {}),
         ...(typeof body.maxContinuousMinutes === "number" ? { maxContinuousMinutes: body.maxContinuousMinutes } : {}),
         ...(typeof body.bufferMinutes === "number" ? { bufferMinutes: body.bufferMinutes } : {}),
+        timeZone,
         lang: body.lang === "en" ? "en" : "vi",
       };
       const today = typeof body.today === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.today) ? body.today : undefined;
@@ -175,7 +188,8 @@ export function registerAIRoutes(router: Router): void {
     sendSuccess(ctx.res, { appliedCount: results.filter((r) => r.success).length, results }, 200, ctx.corsOrigin);
   });
 
-  // Unified Scoped Agent Chat routes (backend-controlled model selection)
+  // --- Universal Adaptive Agent Routes ---
+
   router.post("/api/ai/agent/chat", async (ctx) => {
     const body = bodyObject(ctx.body);
     const message = typeof body?.message === "string" ? body.message.trim() : "";
@@ -185,13 +199,27 @@ export function registerAIRoutes(router: Router): void {
       return;
     }
     try {
-      const result = await runScopedAgentTurn(ctx.container, ctx.user!, {
+      const historyRaw = Array.isArray(body?.history) ? body.history : undefined;
+      const history = historyRaw
+        ? historyRaw
+            .map((h) => bodyObject(h))
+            .filter((h): h is { role: "user" | "assistant"; text: string } =>
+              Boolean(h && (h.role === "user" || h.role === "assistant") && typeof h.text === "string"),
+            )
+        : undefined;
+
+      const screenContext = bodyObject(body?.screenContext) as ScreenContextInput | null;
+      const result = await ctx.container.universalAgentService.handleTurn(ctx.user!, {
         message: message || originalPrompt || "",
+        sessionId: typeof body?.sessionId === "string" ? body.sessionId : undefined,
+        history,
         originalPrompt,
         answers: bodyObject(body?.answers) as Record<string, string> | undefined,
         intentHint: body?.intentHint === "SCHEDULE_ADJUST" || body?.intentHint === "GOAL_PLAN" ? body.intentHint : undefined,
-        lang: body?.lang === "en" ? "en" : "vi",
+        screenContext: screenContext ?? undefined,
+        timezone: typeof body?.timezone === "string" ? body.timezone : undefined,
         today: typeof body?.today === "string" ? body.today : undefined,
+        lang: body?.lang === "en" ? "en" : "vi",
       });
       sendSuccess(ctx.res, result, 200, ctx.corsOrigin);
     } catch (error) {
@@ -200,22 +228,84 @@ export function registerAIRoutes(router: Router): void {
     }
   });
 
+  router.get("/api/ai/agent/sessions", async (ctx) => {
+    if (!ctx.user?.workspaceId) {
+      sendError(ctx.res, 400, "AI_INVALID_REQUEST", "Workspace header is required.", ctx.corsOrigin);
+      return;
+    }
+    const sessions = ctx.container.agentRepository.listSessions(ctx.user.userId, ctx.user.workspaceId, 15);
+    sendSuccess(ctx.res, sessions, 200, ctx.corsOrigin);
+  });
+
+  router.get("/api/ai/agent/sessions/:id", async (ctx) => {
+    if (!ctx.user?.workspaceId) {
+      sendError(ctx.res, 400, "AI_INVALID_REQUEST", "Workspace header is required.", ctx.corsOrigin);
+      return;
+    }
+    const session = ctx.container.agentRepository.getSession(ctx.user.userId, ctx.user.workspaceId, ctx.params.id);
+    if (!session) {
+      sendError(ctx.res, 404, "AI_SESSION_NOT_FOUND", "Session not found.", ctx.corsOrigin);
+      return;
+    }
+    const messages = ctx.container.agentRepository.listMessages(session.id, 40);
+    sendSuccess(ctx.res, { session, messages }, 200, ctx.corsOrigin);
+  });
+
+  router.post("/api/ai/agent/proposals/:id/approve", async (ctx) => {
+    const body = bodyObject(ctx.body) ?? {};
+    const lang = body.lang === "en" ? "en" : "vi";
+    try {
+      const result = await ctx.container.universalAgentService.approveProposal(ctx.user!, ctx.params.id, {
+        optionId: typeof body.optionId === "string" ? body.optionId : undefined,
+        operations: Array.isArray(body.operations) ? (body.operations as AgentOperation[]) : undefined,
+        lang,
+        timeZone: typeof body.timezone === "string" ? body.timezone : undefined,
+      });
+      sendSuccess(ctx.res, result, 200, ctx.corsOrigin);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "Proposal approval failed.";
+      sendError(ctx.res, 400, "AI_PROPOSAL_APPROVAL_FAILED", msg, ctx.corsOrigin);
+    }
+  });
+
+  router.post("/api/ai/agent/proposals/:id/reject", async (ctx) => {
+    const ok = ctx.container.universalAgentService.rejectProposal(ctx.user!, ctx.params.id);
+    if (!ok) {
+      sendError(ctx.res, 404, "AI_PROPOSAL_NOT_FOUND", "Proposal not found.", ctx.corsOrigin);
+      return;
+    }
+    sendSuccess(ctx.res, { rejected: true }, 200, ctx.corsOrigin);
+  });
+
   router.post("/api/ai/agent/execute", async (ctx) => {
     const body = bodyObject(ctx.body);
     const operations = Array.isArray(body?.operations) ? (body.operations as AgentOperation[]) : [];
     const lang = body?.lang === "en" ? "en" : "vi";
+    const timeZone = normalizeTimezone(typeof body?.timezone === "string" ? body.timezone : DEFAULT_TIMEZONE);
     if (!operations.length) {
       sendError(ctx.res, 400, "AI_INVALID_REQUEST", "Operations are required.", ctx.corsOrigin);
       return;
     }
     try {
-      const executed = await executeAgentOperations(ctx.container, ctx.user!, operations, lang);
+      const executed = await executeAgentOperations(ctx.container, ctx.user!, operations, lang, {
+        timeZone,
+        sessionId: typeof body?.sessionId === "string" ? body.sessionId : null,
+        agentRepo: ctx.container.agentRepository,
+      });
+      const summary =
+        executed.failedCount === 0
+          ? lang === "vi" ? `Đã áp dụng ${executed.succeededCount} thay đổi` : `Applied ${executed.succeededCount} change(s)`
+          : lang === "vi"
+            ? `Đã áp dụng ${executed.succeededCount} mục, ${executed.failedCount} mục thất bại`
+            : `Applied ${executed.succeededCount}, failed ${executed.failedCount}`;
       sendSuccess(
         ctx.res,
         {
-          summary: lang === "vi" ? `Đã áp dụng ${executed.items.length} thay đổi` : `Applied ${executed.items.length} change(s)`,
+          receiptId: executed.receiptId,
+          summary,
           items: executed.items,
           undo: executed.undo,
+          partialFailure: executed.failedCount > 0 || undefined,
         },
         200,
         ctx.corsOrigin,
@@ -226,19 +316,177 @@ export function registerAIRoutes(router: Router): void {
     }
   });
 
+  router.post("/api/ai/agent/receipts/:id/undo", async (ctx) => {
+    try {
+      const reverted = await ctx.container.universalAgentService.undoByReceiptId(ctx.user!, ctx.params.id);
+      sendSuccess(ctx.res, { reverted }, 200, ctx.corsOrigin);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "Undo failed.";
+      sendError(ctx.res, 400, "AI_AGENT_UNDO_ERROR", msg, ctx.corsOrigin);
+    }
+  });
+
   router.post("/api/ai/agent/undo", async (ctx) => {
     const body = bodyObject(ctx.body);
+    if (typeof body?.receiptId === "string" && body.receiptId.trim()) {
+      try {
+        const reverted = await ctx.container.universalAgentService.undoByReceiptId(ctx.user!, body.receiptId.trim());
+        sendSuccess(ctx.res, { reverted }, 200, ctx.corsOrigin);
+        return;
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "Undo failed.";
+        sendError(ctx.res, 400, "AI_AGENT_UNDO_ERROR", msg, ctx.corsOrigin);
+        return;
+      }
+    }
     const undo = bodyObject(body?.undo) as UndoRecord | null;
     if (!undo) {
-      sendError(ctx.res, 400, "AI_INVALID_REQUEST", "Undo payload is required.", ctx.corsOrigin);
+      sendError(ctx.res, 400, "AI_INVALID_REQUEST", "Undo payload or receiptId is required.", ctx.corsOrigin);
       return;
     }
     try {
-      const reverted = await undoAgentOperations(ctx.container, ctx.user!, undo);
+      const reverted = await undoAgentOperations(ctx.container, ctx.user!, undo, ctx.container.agentRepository);
       sendSuccess(ctx.res, { reverted }, 200, ctx.corsOrigin);
     } catch (error) {
       const msg = error instanceof Error ? error.message : "Undo failed.";
       sendError(ctx.res, 500, "AI_AGENT_UNDO_ERROR", msg, ctx.corsOrigin);
     }
+  });
+
+  // --- Thinking & Decision Memory Routes ---
+
+  router.get("/api/ai/memory", async (ctx) => {
+    if (!ctx.user?.workspaceId) {
+      sendError(ctx.res, 400, "AI_INVALID_REQUEST", "Workspace header is required.", ctx.corsOrigin);
+      return;
+    }
+    const kindParam = ctx.query.get("kind");
+    const kinds =
+      kindParam === "USER_CONTEXT" || kindParam === "ANALYSIS" || kindParam === "DECISION"
+        ? ([kindParam] as ThinkingKind[])
+        : undefined;
+    const records = ctx.container.thinkingMemoryService.listRecords(ctx.user, { kinds, limit: 100 });
+    sendSuccess(ctx.res, records, 200, ctx.corsOrigin);
+  });
+
+  router.post("/api/ai/memory", async (ctx) => {
+    const body = bodyObject(ctx.body);
+    if (!body || typeof body.title !== "string" || typeof body.summary !== "string") {
+      sendError(ctx.res, 400, "AI_INVALID_REQUEST", "title and summary are required.", ctx.corsOrigin);
+      return;
+    }
+    const kind: ThinkingKind =
+      body.kind === "ANALYSIS" || body.kind === "DECISION" ? body.kind : "USER_CONTEXT";
+    try {
+      const created = ctx.container.thinkingMemoryService.saveRecord(ctx.user!, {
+        kind,
+        title: body.title,
+        summary: body.summary,
+        provenance: "USER_CONFIRMED",
+        impactLevel: body.impactLevel === "COMMITTED" ? "COMMITTED" : "SOFT",
+        revisitConditions: Array.isArray(body.revisitConditions)
+          ? body.revisitConditions.filter((x): x is string => typeof x === "string")
+          : undefined,
+        revisitAfterDate: typeof body.revisitAfterDate === "string" ? body.revisitAfterDate : null,
+      });
+      sendSuccess(ctx.res, created, 201, ctx.corsOrigin);
+    } catch (error) {
+      sendError(ctx.res, 400, "AI_MEMORY_ERROR", error instanceof Error ? error.message : "Failed to save memory", ctx.corsOrigin);
+    }
+  });
+
+  router.patch("/api/ai/memory/:id", async (ctx) => {
+    const body = bodyObject(ctx.body);
+    if (!body) {
+      sendError(ctx.res, 400, "AI_INVALID_REQUEST", "Body is required.", ctx.corsOrigin);
+      return;
+    }
+    try {
+      const updated = ctx.container.thinkingMemoryService.updateRecord(ctx.user!, ctx.params.id, {
+        ...(typeof body.title === "string" ? { title: body.title } : {}),
+        ...(typeof body.summary === "string" ? { summary: body.summary } : {}),
+        ...(Array.isArray(body.revisitConditions)
+          ? { revisitConditions: body.revisitConditions.filter((x): x is string => typeof x === "string") }
+          : {}),
+        ...(body.revisitAfterDate !== undefined
+          ? { revisitAfterDate: typeof body.revisitAfterDate === "string" ? body.revisitAfterDate : null }
+          : {}),
+      });
+      if (!updated) {
+        sendError(ctx.res, 404, "AI_MEMORY_NOT_FOUND", "Memory record not found.", ctx.corsOrigin);
+        return;
+      }
+      sendSuccess(ctx.res, updated, 200, ctx.corsOrigin);
+    } catch (error) {
+      sendError(ctx.res, 400, "AI_MEMORY_ERROR", error instanceof Error ? error.message : "Update failed", ctx.corsOrigin);
+    }
+  });
+
+  router.post("/api/ai/memory/:id/confirm", async (ctx) => {
+    const updated = ctx.container.thinkingMemoryService.confirmRecord(ctx.user!, ctx.params.id);
+    if (!updated) {
+      sendError(ctx.res, 404, "AI_MEMORY_NOT_FOUND", "Memory record not found.", ctx.corsOrigin);
+      return;
+    }
+    sendSuccess(ctx.res, updated, 200, ctx.corsOrigin);
+  });
+
+  router.delete("/api/ai/memory/:id", async (ctx) => {
+    const ok = ctx.container.thinkingMemoryService.deleteRecord(ctx.user!, ctx.params.id);
+    if (!ok) {
+      sendError(ctx.res, 404, "AI_MEMORY_NOT_FOUND", "Memory record not found.", ctx.corsOrigin);
+      return;
+    }
+    sendSuccess(ctx.res, { deleted: true }, 200, ctx.corsOrigin);
+  });
+
+  // --- Adaptive Capacity Routes ---
+
+  router.get("/api/ai/capacity", async (ctx) => {
+    if (!ctx.user?.workspaceId) {
+      sendError(ctx.res, 400, "AI_INVALID_REQUEST", "Workspace header is required.", ctx.corsOrigin);
+      return;
+    }
+    const actionsRes = await ctx.container.actionService.listActions(ctx.user, {});
+    const milestonesRes = await ctx.container.milestoneService.listMilestonesByWorkspace(ctx.user);
+    const snapshot = await ctx.container.adaptiveCapacityEngine.calibrate({
+      userId: ctx.user.userId,
+      workspaceId: ctx.user.workspaceId,
+      actions: actionsRes.success ? actionsRes.data : [],
+      milestones: milestonesRes.success ? milestonesRes.data : [],
+      lang: ctx.query.get("lang") === "en" ? "en" : "vi",
+      persist: false,
+    });
+    sendSuccess(ctx.res, snapshot, 200, ctx.corsOrigin);
+  });
+
+  router.post("/api/ai/capacity/feedback", async (ctx) => {
+    if (!ctx.user?.workspaceId) {
+      sendError(ctx.res, 400, "AI_INVALID_REQUEST", "Workspace header is required.", ctx.corsOrigin);
+      return;
+    }
+    const body = bodyObject(ctx.body);
+    const sentiment = body?.sentiment;
+    if (sentiment !== "OVERLOADED" && sentiment !== "BALANCED" && sentiment !== "UNDERLOADED") {
+      sendError(ctx.res, 400, "AI_INVALID_REQUEST", "sentiment must be OVERLOADED | BALANCED | UNDERLOADED.", ctx.corsOrigin);
+      return;
+    }
+    ctx.container.executionSignalsService.recordUserLoadFeedback(
+      ctx.user.userId,
+      ctx.user.workspaceId,
+      sentiment,
+      typeof body?.note === "string" ? body.note : undefined,
+    );
+    const actionsRes = await ctx.container.actionService.listActions(ctx.user, {});
+    const milestonesRes = await ctx.container.milestoneService.listMilestonesByWorkspace(ctx.user);
+    const snapshot = await ctx.container.adaptiveCapacityEngine.calibrate({
+      userId: ctx.user.userId,
+      workspaceId: ctx.user.workspaceId,
+      actions: actionsRes.success ? actionsRes.data : [],
+      milestones: milestonesRes.success ? milestonesRes.data : [],
+      lang: body?.lang === "en" ? "en" : "vi",
+      persist: true,
+    });
+    sendSuccess(ctx.res, snapshot, 200, ctx.corsOrigin);
   });
 }

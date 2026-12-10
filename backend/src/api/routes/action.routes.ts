@@ -103,6 +103,9 @@ export function registerActionRoutes(router: Router): void {
     "/api/actions/:id",
     async (ctx) => {
       const body = (ctx.body ?? {}) as UpdateActionInput;
+      const before = body.dueDate && ctx.user?.workspaceId
+        ? await ctx.container.actionService.getAction(ctx.user, ctx.params.id)
+        : null;
       const result = await ctx.container.actionService.updateAction(
         ctx.user!,
         ctx.params.id,
@@ -112,6 +115,22 @@ export function registerActionRoutes(router: Router): void {
         const status = getStatusCodeForError(result.error.code);
         sendError(ctx.res, status, result.error.code, result.error.message, ctx.corsOrigin);
         return;
+      }
+      if (
+        before?.success &&
+        before.data.dueDate &&
+        result.data.dueDate &&
+        result.data.dueDate > before.data.dueDate &&
+        ctx.user?.workspaceId
+      ) {
+        ctx.container.executionSignalsService.record({
+          userId: ctx.user.userId,
+          workspaceId: ctx.user.workspaceId,
+          actionId: result.data.id,
+          goalId: result.data.goalId,
+          signalType: "POSTPONED",
+          metadata: { fromDueDate: before.data.dueDate, toDueDate: result.data.dueDate, source: "manual" },
+        });
       }
       sendSuccess(ctx.res, result.data, 200, ctx.corsOrigin);
     },
@@ -158,6 +177,18 @@ export function registerActionRoutes(router: Router): void {
         const status = getStatusCodeForError(result.error.code);
         sendError(ctx.res, status, result.error.code, result.error.message, ctx.corsOrigin);
         return;
+      }
+      if (ctx.user?.workspaceId) {
+        const today = new Date().toISOString().slice(0, 10);
+        const late = result.data.dueDate !== null && result.data.dueDate < today;
+        ctx.container.executionSignalsService.record({
+          userId: ctx.user.userId,
+          workspaceId: ctx.user.workspaceId,
+          actionId: result.data.id,
+          goalId: result.data.goalId,
+          signalType: late ? "COMPLETED_LATE" : "COMPLETED_ON_TIME",
+          metadata: { source: "manual" },
+        });
       }
       sendSuccess(ctx.res, result.data, 200, ctx.corsOrigin);
     },

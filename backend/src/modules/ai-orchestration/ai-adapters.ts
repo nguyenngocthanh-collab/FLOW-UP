@@ -197,23 +197,26 @@ export class GoalDiscoveryOutputValidator implements AIOutputValidator {
       }
 
       if (item.type === "MEASUREMENT") {
+        const normalizedUnit = item.unit === undefined ? null : item.unit;
+        const normalizedTarget = item.targetValue === undefined ? null : item.targetValue;
+        item.unit = normalizedUnit;
+        item.targetValue = normalizedTarget;
         if (
           !["NUMBER", "TEXT", "BOOLEAN"].includes(String(item.valueType)) ||
           !(
-            item.unit === null ||
-            (typeof item.unit === "string" && item.unit.length <= 40)
+            normalizedUnit === null ||
+            (typeof normalizedUnit === "string" && normalizedUnit.length <= 40)
           ) ||
           !(
-            item.targetValue === null ||
-            ["number", "string", "boolean"].includes(typeof item.targetValue)
+            normalizedTarget === null ||
+            ["number", "string", "boolean"].includes(typeof normalizedTarget)
           ) ||
-          (typeof item.targetValue === "number" && !Number.isFinite(item.targetValue)) ||
-          (item.targetValue !== null &&
-            typeof item.targetValue !== "undefined" &&
-            !((item.valueType === "NUMBER" && typeof item.targetValue === "number") ||
-              (item.valueType === "TEXT" && typeof item.targetValue === "string") ||
-              (item.valueType === "BOOLEAN" && typeof item.targetValue === "boolean"))) ||
-          (item.valueType !== "NUMBER" && item.unit !== null)
+          (typeof normalizedTarget === "number" && !Number.isFinite(normalizedTarget)) ||
+          (normalizedTarget !== null &&
+            !((item.valueType === "NUMBER" && typeof normalizedTarget === "number") ||
+              (item.valueType === "TEXT" && typeof normalizedTarget === "string") ||
+              (item.valueType === "BOOLEAN" && typeof normalizedTarget === "boolean"))) ||
+          (item.valueType !== "NUMBER" && normalizedUnit !== null)
         ) {
           return {
             valid: false,
@@ -518,14 +521,23 @@ export class GoalProposalDomainApplier implements AIProposalDomainApplier {
   }
 }
 
+export function isUsageLimitEnabled(): boolean {
+  const flag = process.env.AI_USAGE_LIMIT_ENABLED;
+  if (flag === "false" || flag === "0") return false;
+  if (flag === "true" || flag === "1") return true;
+  return process.env.NODE_ENV === "production";
+}
+
 export class AIUsageLimiter {
   constructor(
     private readonly connection: DatabaseConnection,
     private readonly perUserDaily = 12,
-    private readonly globalDaily = 90
+    private readonly globalDaily = 90,
+    private readonly enabled = true
   ) {}
 
   reserve(userId: string): boolean {
+    if (!this.enabled) return true;
     const since = new Date();
     since.setUTCHours(0, 0, 0, 0);
     const cutoff = since.toISOString();

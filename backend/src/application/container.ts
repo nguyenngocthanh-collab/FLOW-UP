@@ -8,9 +8,15 @@ import {
   GoalDiscoveryOutputValidator,
   GoalProposalDomainApplier,
   AIUsageLimiter,
-  ResilientAIProvider
+  ResilientAIProvider,
+  isUsageLimitEnabled
 } from "../modules/ai-orchestration/index.ts";
 import type { AIProvider } from "../modules/ai-orchestration/ai-orchestration.repository";
+import { SqliteAgentRepository } from "../infrastructure/repositories/sqlite-agent.repository.ts";
+import { ExecutionSignalsService } from "../modules/planning/execution-signals.service.ts";
+import { AdaptiveCapacityEngine } from "../modules/planning/adaptive-capacity.ts";
+import { ThinkingMemoryService } from "../modules/ai-orchestration/thinking-memory.service.ts";
+import { UniversalAgentService } from "../modules/ai-orchestration/universal-agent.service.ts";
 
 import {
   SqliteWorkspaceRepository,
@@ -96,6 +102,11 @@ export interface ApplicationContainer {
   progressService: ProgressService;
   measurementService: MeasurementService;
   aiService: AIOrchestrationService;
+  agentRepository: SqliteAgentRepository;
+  executionSignalsService: ExecutionSignalsService;
+  adaptiveCapacityEngine: AdaptiveCapacityEngine;
+  thinkingMemoryService: ThinkingMemoryService;
+  universalAgentService: UniversalAgentService;
   repositories: {
     workspace: SqliteWorkspaceRepository;
     goal: SqliteGoalRepository;
@@ -719,7 +730,18 @@ export function createApplicationContainer(
     new AIUsageLimiter(connection, aiConfig.perUserDaily ?? 12, aiConfig.globalDaily ?? 90)
   );
 
-  return {
+  const agentRepository = new SqliteAgentRepository(connection);
+  const executionSignalsService = new ExecutionSignalsService(agentRepository, actionRepo);
+  const adaptiveCapacityEngine = new AdaptiveCapacityEngine(agentRepository, executionSignalsService);
+  const thinkingMemoryService = new ThinkingMemoryService(agentRepository);
+  const agentUsageLimiter = new AIUsageLimiter(
+    connection,
+    Number(process.env.AI_AGENT_DAILY_USER_LIMIT || 60),
+    Number(process.env.AI_AGENT_DAILY_GLOBAL_LIMIT || 300),
+    isUsageLimitEnabled(),
+  );
+
+  const container: ApplicationContainer = {
     connection,
     authService,
     authApiService,
@@ -732,6 +754,11 @@ export function createApplicationContainer(
     progressService,
     measurementService,
     aiService,
+    agentRepository,
+    executionSignalsService,
+    adaptiveCapacityEngine,
+    thinkingMemoryService,
+    universalAgentService: null as unknown as UniversalAgentService,
     repositories: {
       workspace: workspaceRepo,
       goal: goalRepo,
@@ -740,4 +767,11 @@ export function createApplicationContainer(
       planning: planningRepo
     }
   };
+  container.universalAgentService = new UniversalAgentService(
+    container,
+    agentRepository,
+    executionSignalsService,
+    agentUsageLimiter,
+  );
+  return container;
 }

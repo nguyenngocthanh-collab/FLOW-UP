@@ -39,6 +39,10 @@ export interface ActionRepository {
     input: RecordExecutionInput
   ): Promise<ActionExecutionData>;
   getExecution(actionId: string): Promise<ActionExecutionData | null>;
+  listRecentExecutions(
+    workspaceId: string,
+    sinceIso: string
+  ): Promise<Array<ActionExecutionData & { estimatedDurationMinutes: number | null; dueDate: string | null }>>;
 }
 
 /** Adapter boundary to B02/B03 for workspace, Goal, and Project ownership checks. */

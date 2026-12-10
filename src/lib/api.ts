@@ -8,6 +8,7 @@ import type {
   AIClarification,
   AIFeasibility,
   AIProposal,
+  CapacityProfileDTO,
   DailyPlan,
   Execution,
   Goal,
@@ -23,6 +24,7 @@ import type {
   Schedule,
   SmartScheduleAnalysis,
   ProposedScheduleSlot,
+  ThinkingRecordDTO,
   UserContext,
   Workspace,
 } from '../types/domain';
@@ -38,6 +40,7 @@ export type {
   AIFeasibility,
   AIProposal,
   AIProposalItem,
+  CapacityProfileDTO,
   DailyPlan,
   Execution,
   Goal,
@@ -53,6 +56,7 @@ export type {
   Schedule,
   SmartScheduleAnalysis,
   ProposedScheduleSlot,
+  ThinkingRecordDTO,
   UserContext,
   Workspace,
 } from '../types/domain';
@@ -406,19 +410,74 @@ export const api = {
     ),
   agentChat: (body: {
     message: string;
+    sessionId?: string;
+    history?: Array<{ role: 'user' | 'assistant'; text: string }>;
     originalPrompt?: string;
     answers?: Record<string, string>;
     intentHint?: 'SCHEDULE_ADJUST' | 'GOAL_PLAN';
+    screenContext?: {
+      page?: string;
+      selectedGoalId?: string | null;
+      selectedProjectId?: string | null;
+      planningDate?: string | null;
+    };
+    timezone?: string;
     lang?: 'vi' | 'en';
     today?: string;
   }) => post<AgentChatResponse>('/api/ai/agent/chat', body),
-  agentExecute: (body: { operations: unknown[]; lang?: 'vi' | 'en' }) =>
-    post<{ summary: string; items: AgentReceiptItem[]; undo: AgentUndoRecord }>(
+  agentSessions: () =>
+    get<Array<{ id: string; title: string | null; updatedAt: string }>>('/api/ai/agent/sessions'),
+  agentSession: (id: string) =>
+    get<{
+      session: { id: string; title: string | null };
+      messages: Array<{ id: string; role: 'user' | 'assistant'; contentText: string; payload: AgentChatResponse | null }>;
+    }>(`/api/ai/agent/sessions/${encodeURIComponent(id)}`),
+  approveAgentProposal: (
+    proposalId: string,
+    body: { optionId?: string; operations?: unknown[]; lang?: 'vi' | 'en'; timezone?: string },
+  ) =>
+    post<{
+      proposalId: string;
+      receiptId?: string;
+      summary: string;
+      items: AgentReceiptItem[];
+      undo: AgentUndoRecord;
+      partialFailure?: boolean;
+    }>(`/api/ai/agent/proposals/${encodeURIComponent(proposalId)}/approve`, body),
+  rejectAgentProposal: (proposalId: string) =>
+    post<{ rejected: boolean }>(`/api/ai/agent/proposals/${encodeURIComponent(proposalId)}/reject`),
+  agentExecute: (body: { operations: unknown[]; sessionId?: string; timezone?: string; lang?: 'vi' | 'en' }) =>
+    post<{ receiptId?: string; summary: string; items: AgentReceiptItem[]; undo: AgentUndoRecord; partialFailure?: boolean }>(
       '/api/ai/agent/execute',
       body,
     ),
-  agentUndo: (undo: AgentUndoRecord) =>
-    post<{ reverted: number }>('/api/ai/agent/undo', { undo }),
+  agentUndo: (undoOrReceipt: AgentUndoRecord | { receiptId: string }) =>
+    post<{ reverted: number }>(
+      '/api/ai/agent/undo',
+      'receiptId' in undoOrReceipt ? { receiptId: undoOrReceipt.receiptId } : { undo: undoOrReceipt },
+    ),
+  undoAgentReceipt: (receiptId: string) =>
+    post<{ reverted: number }>(`/api/ai/agent/receipts/${encodeURIComponent(receiptId)}/undo`),
+  listMemory: (kind?: ThinkingRecordDTO['kind']) =>
+    get<ThinkingRecordDTO[]>(`/api/ai/memory${kind ? `?kind=${encodeURIComponent(kind)}` : ''}`),
+  saveMemory: (body: {
+    kind: ThinkingRecordDTO['kind'];
+    title: string;
+    summary: string;
+    impactLevel?: 'SOFT' | 'COMMITTED';
+    revisitConditions?: string[];
+    revisitAfterDate?: string | null;
+  }) => post<ThinkingRecordDTO>('/api/ai/memory', body),
+  confirmMemory: (id: string) =>
+    post<ThinkingRecordDTO>(`/api/ai/memory/${encodeURIComponent(id)}/confirm`),
+  updateMemory: (id: string, patch: { title?: string; summary?: string }) =>
+    request<ThinkingRecordDTO>(`/api/ai/memory/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch }),
+  deleteMemory: (id: string) =>
+    del<{ deleted: boolean }>(`/api/ai/memory/${encodeURIComponent(id)}`),
+  getCapacity: (lang: 'vi' | 'en' = 'vi') =>
+    get<CapacityProfileDTO>(`/api/ai/capacity?lang=${lang}`),
+  submitCapacityFeedback: (body: { sentiment: 'OVERLOADED' | 'BALANCED' | 'UNDERLOADED'; note?: string; lang?: 'vi' | 'en' }) =>
+    post<CapacityProfileDTO>('/api/ai/capacity/feedback', body),
 
   // Planning
   createDailyPlan: (date: string) =>

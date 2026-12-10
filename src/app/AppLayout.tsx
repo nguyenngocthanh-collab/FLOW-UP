@@ -20,6 +20,12 @@ interface AppLayoutProps {
   aiSeedPrompt: string;
   onClearAISeedPrompt: () => void;
   onAIDataMutated: () => Promise<void>;
+  screenContext?: {
+    page: Page;
+    selectedGoalId: string | null;
+    selectedProjectId: string | null;
+    planningDate: string;
+  };
   notice: Notice;
   onDismissNotice: () => void;
   onLogout: () => void;
@@ -39,6 +45,7 @@ export function AppLayout({
   aiSeedPrompt,
   onClearAISeedPrompt,
   onAIDataMutated,
+  screenContext,
   notice,
   onDismissNotice,
   onLogout,
@@ -101,6 +108,7 @@ export function AppLayout({
           seedPrompt={aiSeedPrompt}
           onClearSeedPrompt={onClearAISeedPrompt}
           onDataMutated={onAIDataMutated}
+          screenContext={screenContext}
         />
       )}
     </div>

@@ -112,6 +112,11 @@ export class MeasurementService {
     return this.repository.archiveMeasurement(id, this.now().toISOString());
   }
 
+  async unarchiveMeasurement(user: AuthenticatedUserContext, id: string): Promise<Measurement> {
+    await this.getOwnedMeasurement(user, id);
+    return this.repository.unarchiveMeasurement(id, this.now().toISOString());
+  }
+
   private async getOwnedMeasurement(user: AuthenticatedUserContext, id: string): Promise<Measurement> {
     this.assertAuthenticated(user);
     if (!id?.trim()) throw new MeasurementError("MEASUREMENT_NOT_FOUND", "Measurement ID is required.");

@@ -90,7 +90,7 @@ export class GeminiAIProvider implements AIProvider {
         config: {
           responseMimeType: "application/json",
           responseJsonSchema: SCHEMAS[request.operationType],
-          maxOutputTokens: 1800,
+          maxOutputTokens: 8192,
         },
       });
     } catch (error) {
@@ -106,6 +106,10 @@ export class GeminiAIProvider implements AIProvider {
       }
       throw error;
     }
+    const finishReason = response.candidates?.[0]?.finishReason;
+    if (finishReason === "MAX_TOKENS") {
+      throw new AIOrchestrationError("AI_OUTPUT_INVALID", "The AI response was truncated before completion (MAX_TOKENS).");
+    }
     const text = response.text;
     let content: unknown;
     try {
@@ -115,8 +119,8 @@ export class GeminiAIProvider implements AIProvider {
     }
     return {
       content,
-      finishReason: response.candidates?.[0]?.finishReason,
-      truncated: response.candidates?.[0]?.finishReason === "MAX_TOKENS",
+      finishReason,
+      truncated: false,
     };
   }
 }

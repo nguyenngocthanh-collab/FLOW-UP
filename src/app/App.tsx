@@ -691,6 +691,12 @@ export function App() {
           setScheduleRefresh((v) => v + 1);
           setMeasurementRefresh((v) => v + 1);
         }}
+        screenContext={{
+          page,
+          selectedGoalId: selectedGoal?.id ?? null,
+          selectedProjectId: selectedProject?.id ?? null,
+          planningDate,
+        }}
         notice={notice}
         onDismissNotice={dismissNotice}
         onLogout={() => void logout()}

@@ -7,3 +7,7 @@ export * from "./gemini.provider";
 export * from "./sqlite-ai.repository";
 export * from "./ai-adapters";
 export * from "./smart-fallback";
+export * from "./agent-config";
+export * from "./thinking-memory.types";
+export * from "./thinking-memory.service";
+export * from "./universal-agent.service";

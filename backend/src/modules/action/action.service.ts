@@ -264,6 +264,7 @@ export function createActionService(
           ...(input.recurrenceRule !== undefined
             ? { recurrenceRule: cleanOptional(input.recurrenceRule) }
             : {}),
+          ...(input.archivedAt !== undefined ? { archivedAt: input.archivedAt } : {}),
           projectId: nextProjectId,
           goalId: nextGoalId
         });

@@ -211,8 +211,8 @@ describe('FLOW-UP application (Ultra-clean VI default + Scoped AI Drawer)', () =
     const drawer = screen.getByRole('complementary', { name: 'Trợ lý AI FLOW-UP' });
     expect(drawer).toHaveClass('ai-drawer--open');
 
-    // Click suggested prompt inside drawer
-    fireEvent.click(within(drawer).getByRole('button', { name: 'Tôi muốn có 100 triệu cuối năm sau' }));
+    // Click neutral suggested prompt inside drawer
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Lập kế hoạch cho mục tiêu mới' }));
 
     // Single-window stepper shows question 1/2
     expect(await within(drawer).findByText('Hiện tại bạn đang có nguồn thu nhập nào chưa?')).toBeInTheDocument();
@@ -307,5 +307,148 @@ describe('FLOW-UP application (Ultra-clean VI default + Scoped AI Drawer)', () =
     }
     fireEvent.keyDown(document, { key: 'Escape' });
     await waitFor(() => expect(container.querySelector('.calendar-date__floating')).toBeNull());
+  });
+
+  it('supports Universal Agent plan blueprint, trade-off proposal approval, receipt undo, and Memory/Capacity tab', async () => {
+    sessionStorage.setItem('flow-up.access-token', 'session-token');
+    let memoryConfirmed = false;
+    let chatPayloadSeen: Record<string, unknown> | null = null;
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      let data: unknown = [];
+      if (url.endsWith('/api/auth/session')) {
+        data = { user: { userId: 'user-1', email: 'person@example.com', isAuthenticated: true } };
+      } else if (url.endsWith('/api/workspaces')) {
+        data = [{ id: 'ws-1', userId: 'user-1', name: 'Cá nhân', createdAt: '', updatedAt: '' }];
+      } else if (url.endsWith('/api/workspaces/overview')) {
+        data = { workspace: { id: 'ws-1', userId: 'user-1', name: 'Cá nhân', createdAt: '', updatedAt: '' }, projects: [], goalSummary: null };
+      } else if (url.endsWith('/api/ai/agent/chat') && method === 'POST') {
+        chatPayloadSeen = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        data = {
+          status: 'NEEDS_CONFIRMATION',
+          intent: 'GOAL_PLAN',
+          sessionId: 'sess-1',
+          proposalId: 'prop-1',
+          reply: 'Kế hoạch gốc hơi nặng so với tải tuần này. Hãy chọn phương án phù hợp:',
+          warnings: ['Ngày 2026-12-12 vượt ngưỡng tải 115%.'],
+          citations: [{ title: 'Cambridge Guide', url: 'https://cambridgeenglish.org' }],
+          planBlueprint: {
+            title: 'Lộ trình giao tiếp tiếng Anh',
+            rationale: 'Phù hợp quỹ 30 phút/ngày.',
+            expectedOutcome: 'Tự tin họp 15 phút bằng tiếng Anh.',
+            milestones: [{ title: '30 buổi nói liên tiếp', targetDate: '2027-01-15' }],
+            measurements: [{ label: 'Phút luyện/tuần', valueType: 'NUMBER', unit: 'phút', targetValue: 150 }],
+            actions: [{ title: 'Shadowing 15 phút', estimatedDurationMinutes: 30 }],
+          },
+          choices: [
+            {
+              optionId: 'opt-spread',
+              label: 'Phương án giảm tải (30p/ngày)',
+              rationale: 'Giữ nhịp bền vững.',
+              impactSummary: 'Tải ngày ở mức 72%.',
+              isRecommended: true,
+              operations: [],
+            },
+          ],
+          confirmation: {
+            riskLevel: 'MODERATE',
+            reason: 'Cần xác nhận trước khi tạo kế hoạch.',
+            primaryLabel: 'Áp dụng',
+            primaryOperations: [],
+          },
+        };
+      } else if (url.endsWith('/api/ai/agent/proposals/prop-1/approve') && method === 'POST') {
+        data = {
+          proposalId: 'prop-1',
+          receiptId: 'rcpt-1',
+          summary: 'Đã tạo 3 hạng mục theo phương án giảm tải',
+          items: [{ label: 'Mục tiêu: Lộ trình giao tiếp tiếng Anh' }],
+          undo: {
+            createdGoalIds: ['g-1'],
+            createdProjectIds: [],
+            createdMilestoneIds: [],
+            createdActionIds: [],
+            createdMeasurementIds: [],
+            createdScheduleIds: [],
+            movedSchedules: [],
+            shiftedActions: [],
+          },
+        };
+      } else if (url.endsWith('/api/ai/agent/receipts/rcpt-1/undo') && method === 'POST') {
+        data = { reverted: 3 };
+      } else if (url.endsWith('/api/ai/memory') && method === 'GET') {
+        data = [
+          {
+            id: 'mem-1',
+            kind: 'DECISION',
+            title: 'Chưa nâng cấp laptop quý này',
+            summary: 'Ưu tiên giữ quỹ dự phòng.',
+            provenance: 'AI_INFERRED',
+            status: memoryConfirmed ? 'CONFIRMED' : 'DRAFT_INFERRED',
+            impactLevel: 'COMMITTED',
+            revisitConditions: ['Quỹ dự phòng đạt 60 triệu'],
+            revisitAfterDate: '2027-02-01',
+            updatedAt: '2026-12-10T00:00:00Z',
+          },
+        ];
+      } else if (url.endsWith('/api/ai/memory/mem-1/confirm') && method === 'POST') {
+        memoryConfirmed = true;
+        data = {
+          id: 'mem-1',
+          kind: 'DECISION',
+          title: 'Chưa nâng cấp laptop quý này',
+          summary: 'Ưu tiên giữ quỹ dự phòng.',
+          provenance: 'USER_CONFIRMED',
+          status: 'CONFIRMED',
+          impactLevel: 'COMMITTED',
+          revisitConditions: ['Quỹ dự phòng đạt 60 triệu'],
+          revisitAfterDate: '2027-02-01',
+          updatedAt: '2026-12-10T00:00:00Z',
+        };
+      } else if (url.includes('/api/ai/capacity')) {
+        data = {
+          dailyCapacityMinutes: 300,
+          baselineMinutes: 360,
+          workStartHour: 8,
+          workEndHour: 21,
+          maxContinuousMinutes: 90,
+          bufferMinutes: 15,
+          fatigueSignal: 'MILD',
+          calibrationReasons: ['Phát hiện 3 lần dời lịch gần đây.'],
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ success: true, data }) };
+    }));
+
+    renderWithProviders(<App />);
+    await openWorkspaceFromManager();
+    fireEvent.click(screen.getAllByRole('button', { name: /Trợ lý AI/ })[0]);
+    const drawer = screen.getByRole('complementary', { name: 'Trợ lý AI FLOW-UP' });
+
+    const input = within(drawer).getByLabelText('Nhắn Trợ lý AI');
+    fireEvent.change(input, { target: { value: 'Giúp tôi lên kế hoạch giao tiếp tiếng Anh' } });
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Gửi' }));
+
+    // Blueprint, warning, citation, and trade-off choice render cleanly + drawer auto-expands
+    expect(await within(drawer).findByText('Lộ trình giao tiếp tiếng Anh')).toBeInTheDocument();
+    expect(within(drawer).getByText('Ngày 2026-12-12 vượt ngưỡng tải 115%.')).toBeInTheDocument();
+    expect(within(drawer).getByRole('link', { name: 'Cambridge Guide' })).toBeInTheDocument();
+    expect(drawer).toHaveClass('ai-drawer--expanded');
+    expect(chatPayloadSeen).toHaveProperty('timezone');
+    expect(chatPayloadSeen).toHaveProperty('screenContext');
+
+    // Approve trade-off option via server proposal endpoint, then Undo via receiptId
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Chọn & Áp dụng' }));
+    expect(await within(drawer).findByText('Đã tạo 3 hạng mục theo phương án giảm tải')).toBeInTheDocument();
+    fireEvent.click(within(drawer).getByRole('button', { name: /Hoàn tác/ }));
+    expect(await within(drawer).findByText('Đã hoàn tác thay đổi')).toBeInTheDocument();
+
+    // Switch to Bối cảnh & Quyết định tab and confirm a saved record
+    fireEvent.click(within(drawer).getByRole('tab', { name: 'Bối cảnh' }));
+    expect(await within(drawer).findByText('Chưa nâng cấp laptop quý này')).toBeInTheDocument();
+    expect(within(drawer).getByText('5h / ngày')).toBeInTheDocument();
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Xác nhận' }));
+    expect(await within(drawer).findByText('Đã xác nhận')).toBeInTheDocument();
   });
 });

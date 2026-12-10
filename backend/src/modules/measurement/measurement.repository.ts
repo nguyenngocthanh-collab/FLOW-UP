@@ -10,6 +10,7 @@ export interface MeasurementRepository {
   updateMeasurement(id: MeasurementId, patch: Partial<Pick<Measurement,
     "label" | "description" | "unit" | "targetValue" | "updatedAt">>): Promise<Measurement>;
   archiveMeasurement(id: MeasurementId, archivedAt: string): Promise<Measurement>;
+  unarchiveMeasurement(id: MeasurementId, updatedAt: string): Promise<Measurement>;
   createRecord(input: Omit<MeasurementRecord, "id">): Promise<MeasurementRecord>;
   listRecords(measurementId: MeasurementId, query: MeasurementHistoryQuery): Promise<MeasurementRecord[]>;
 }

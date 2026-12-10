@@ -30,7 +30,11 @@
   box-shadow: -12px 0 36px rgba(14, 24, 19, 0.14);
   transform: translateX(102%);
   visibility: hidden;
-  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.24s ease;
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), width 0.22s ease, visibility 0.24s ease;
+}
+
+.ai-drawer--expanded {
+  width: min(720px, 96vw);
 }
 
 .ai-drawer--open {
@@ -447,4 +451,316 @@
 
 .ai-send-btn:disabled {
   opacity: 0.4;
+}
+
+/* Extended Universal Agent UI: Tabs, Blueprint, Choices, Memory */
+.ai-tabs {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+}
+
+.ai-icon-btn--active {
+  background: var(--surface);
+  color: var(--green);
+  border-color: var(--line);
+}
+
+.ai-stepper__why {
+  margin: -4px 0 0;
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+.ai-card-stack {
+  width: 100%;
+  display: grid;
+  gap: 8px;
+}
+
+.ai-callout {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  font-size: 12px;
+  display: grid;
+  gap: 5px;
+}
+
+.ai-callout--warn {
+  border-left: 3px solid var(--accent-warm);
+  background: rgba(234, 88, 12, 0.06);
+}
+
+.ai-callout--note {
+  background: var(--surface-subtle);
+}
+
+.ai-callout ul {
+  margin: 0;
+  padding-left: 16px;
+  display: grid;
+  gap: 3px;
+}
+
+.ai-blueprint,
+.ai-preview {
+  padding: 12px 13px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background: var(--surface-subtle);
+  display: grid;
+  gap: 7px;
+  font-size: 12.5px;
+}
+
+.ai-blueprint__head {
+  font-size: 13.5px;
+  color: var(--ink);
+}
+
+.ai-blueprint__row {
+  margin: 0;
+  color: var(--ink-secondary);
+  line-height: 1.45;
+}
+
+.ai-blueprint__row span {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.ai-blueprint__section {
+  display: grid;
+  gap: 4px;
+}
+
+.ai-blueprint__section ul,
+.ai-preview ul {
+  margin: 0;
+  padding-left: 16px;
+  display: grid;
+  gap: 4px;
+  color: var(--ink-secondary);
+}
+
+.ai-preview ul {
+  list-style: none;
+  padding-left: 0;
+}
+
+.ai-preview li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ai-preview li em {
+  font-style: normal;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.ai-preview li small {
+  color: var(--muted);
+}
+
+.ai-citations {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.ai-citations a {
+  color: var(--green);
+  text-decoration: underline;
+}
+
+.ai-choices {
+  display: grid;
+  gap: 8px;
+}
+
+.ai-choice {
+  padding: 10px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  display: grid;
+  gap: 6px;
+}
+
+.ai-choice--rec {
+  border-color: var(--green);
+}
+
+.ai-choice__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.ai-choice__meta {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.ai-confirm__reason {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.ai-receipt--partial {
+  border-left: 3px solid var(--accent-amber);
+}
+
+.ai-receipt__list li.is-failed span,
+.ai-receipt__list li.is-failed small {
+  color: var(--accent-warm);
+}
+
+.ai-memory-badges {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+}
+
+.ai-memory-badge {
+  font-size: 11.5px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+  color: var(--ink-secondary);
+}
+
+.ai-memory-view {
+  display: grid;
+  gap: 14px;
+}
+
+.ai-capacity-card {
+  padding: 12px 13px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background: var(--surface-subtle);
+  display: grid;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.ai-capacity-card__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.ai-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-weight: 700;
+  font-size: 11px;
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.ai-badge--high {
+  background: rgba(234, 88, 12, 0.14);
+  color: var(--accent-warm);
+}
+
+.ai-capacity-card__reasons {
+  margin: 0;
+  padding-left: 16px;
+  color: var(--ink-secondary);
+  display: grid;
+  gap: 3px;
+}
+
+.ai-capacity-card__feedback {
+  display: grid;
+  gap: 6px;
+}
+
+.ai-capacity-card__btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ai-memory-list {
+  display: grid;
+  gap: 8px;
+}
+
+.ai-memory-list h4 {
+  margin: 0;
+  font-size: 13px;
+}
+
+.ai-memory-empty {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.ai-memory-item {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  display: grid;
+  gap: 5px;
+  font-size: 12px;
+}
+
+.ai-memory-item__top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.ai-memory-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--ink-secondary);
+}
+
+.ai-memory-status {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.ai-memory-status.is-confirmed {
+  color: var(--green);
+  font-weight: 600;
+}
+
+.ai-memory-item p {
+  margin: 0;
+  color: var(--ink-secondary);
+}
+
+.ai-memory-revisit {
+  color: var(--muted);
+}
+
+.ai-memory-item__actions {
+  display: flex;
+  gap: 6px;
 }
