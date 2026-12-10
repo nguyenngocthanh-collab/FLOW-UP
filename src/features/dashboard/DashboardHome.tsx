@@ -1,8 +1,23 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { Button } from '../../components/ui/Button';
+import {
+  IconCalendar,
+  IconCheck,
+  IconPlus,
+  IconSparkles,
+  IconTarget,
+} from '../../components/ui/Icons';
 import { formatDateLabel, formatMinutes, todayISO } from '../../lib/format';
 import { translateStatus, useI18n } from '../../lib/i18n';
-import type { Action, ActionPriority, ActionStatus, Goal, Milestone, Project, Schedule } from '../../types/domain';
+import type {
+  Action,
+  ActionPriority,
+  ActionStatus,
+  Goal,
+  Milestone,
+  Project,
+  Schedule,
+} from '../../types/domain';
 import './dashboard-home.css';
 
 interface DashboardHomeProps {
@@ -29,7 +44,7 @@ interface DashboardHomeProps {
   onOpenGoal: (goal: Goal) => void;
   onOpenExecution: (action: Action) => void;
   onOpenPlanning: () => void;
-  onOpenAssistant: (tab?: 'discovery' | 'schedule', seedPrompt?: string) => void;
+  onOpenAI: (prompt?: string) => void;
   onRetryActions: () => void;
   onRetrySchedules: () => void;
   onViewGoals: () => void;
@@ -68,7 +83,7 @@ export function DashboardHome({
   onOpenGoal,
   onOpenExecution,
   onOpenPlanning,
-  onOpenAssistant,
+  onOpenAI,
   onRetryActions,
   onRetrySchedules,
   onViewGoals,
@@ -138,13 +153,14 @@ export function DashboardHome({
         a.dueDate === today ||
         a.scheduledDate === today ||
         todayScheduledActionIds.has(a.id) ||
-        a.priority === 'URGENT'
+        (a.priority === 'URGENT' &&
+          (!a.dueDate || a.dueDate <= today) &&
+          (!a.scheduledDate || a.scheduledDate <= today))
       ) {
         focus.push(a);
       }
     }
 
-    // If nothing explicitly due today, surface top 5 open actions so the screen always gives direction
     if (focus.length === 0 && overdue.length === 0) {
       const fallback = activeActions
         .filter((a) => a.status !== 'COMPLETED')
@@ -165,7 +181,6 @@ export function DashboardHome({
   const totalCompleted = activeActions.filter((a) => a.status === 'COMPLETED').length;
   const totalOpen = activeActions.filter((a) => a.status !== 'COMPLETED').length;
 
-  // Mathematical daily load ratio vs 360 min (6h) sustainable productive capacity
   const todayCapacity = 360;
   const todayScheduledMinutes = todaySchedules.reduce((sum, s) => {
     const diff = (Date.parse(s.endAt) - Date.parse(s.startAt)) / 60000;
@@ -247,12 +262,12 @@ export function DashboardHome({
           disabled={updatingId === action.id}
           aria-label={
             isDone
-              ? t(`Đánh dấu chưa xong: ${action.title}`, `Reopen ${action.title}`)
+              ? t(`Mở lại: ${action.title}`, `Reopen ${action.title}`)
               : t(`Hoàn thành: ${action.title}`, `Complete ${action.title}`)
           }
           onClick={() => void toggleDone(action)}
         >
-          {isDone ? '✓' : ''}
+          {isDone ? <IconCheck size={13} /> : null}
         </button>
 
         <div className="today-task__body">
@@ -266,9 +281,7 @@ export function DashboardHome({
               <span>· {formatMinutes(action.estimatedDurationMinutes, lang)}</span>
             ) : null}
             {action.dueDate ? (
-              <span>
-                · {t('Hạn', 'Due')} {formatDateLabel(action.dueDate, '', lang)}
-              </span>
+              <span>· {formatDateLabel(action.dueDate, '', lang)}</span>
             ) : null}
             {action.status === 'IN_PROGRESS' && (
               <span className="today-pill">{t('Đang làm', 'In progress')}</span>
@@ -285,8 +298,8 @@ export function DashboardHome({
               onClick={() => void toggleInProgress(action)}
             >
               {action.status === 'IN_PROGRESS'
-                ? t('Tạm dừng', 'Pause')
-                : t('Bắt đầu', 'Start')}
+                ? t('Dừng', 'Pause')
+                : t('Làm', 'Start')}
             </button>
           )}
           <button
@@ -294,7 +307,7 @@ export function DashboardHome({
             className="today-mini-btn"
             onClick={() => onOpenExecution(action)}
           >
-            {t('Ghi chú', 'Log')}
+            {t('Ghi', 'Log')}
           </button>
         </div>
       </div>
@@ -305,52 +318,36 @@ export function DashboardHome({
     <div className="today-hub">
       <section className="today-hero">
         <div className="today-hero__main">
-          <span className="eyebrow">{t('TRẠNG THÁI HÔM NAY', 'TODAY AT A GLANCE')}</span>
           <h2>
             {greeting}
-            {email ? `, ${email.split('@')[0]}` : ''}.
+            {email ? `, ${email.split('@')[0]}` : ''}
           </h2>
-          <p>
-            {overdueActions.length > 0
-              ? t(
-                  `Bạn có ${overdueActions.length} việc quá hạn và ${todayPriorityActions.length} việc trọng tâm hôm nay. Hãy xử lý từng việc hoặc nhờ AI dời lịch thông minh.`,
-                  `You have ${overdueActions.length} overdue item(s) and ${todayPriorityActions.length} focus task(s) today.`,
-                )
-              : todayPriorityActions.length > 0
-                ? t(
-                    `Hôm nay có ${todayPriorityActions.length} việc ưu tiên và ${todaySchedules.length} khung giờ đã chốt. Giữ nhịp độ đều để không kiệt sức.`,
-                    `${todayPriorityActions.length} focus task(s) and ${todaySchedules.length} scheduled block(s) today.`,
-                  )
-                : t(
-                    'Hôm nay khá thoáng! Thêm nhanh một công việc lẻ bên dưới hoặc nhờ Trợ lý AI lên kế hoạch cho mục tiêu mới.',
-                    'Your day is clear! Quick-add a task below or let the AI Planner structure a new goal.',
-                  )}
-          </p>
           <div className={`today-capacity-pill today-capacity-pill--${loadTone}`}>
-            <span>●</span>
+            <span className="today-capacity-dot" />
             <span>
-              {t(
-                `Tải trọng hôm nay: ${loadPct}% (${formatMinutes(totalTodayMinutes, lang)} / ${formatMinutes(todayCapacity, lang)})`,
-                `Today’s load: ${loadPct}% (${formatMinutes(totalTodayMinutes, lang)} / ${formatMinutes(todayCapacity, lang)})`,
-              )}
-              {loadTone === 'overloaded'
-                ? t(' — Cảnh báo quá tải!', ' — Overload warning!')
-                : loadTone === 'tight'
-                  ? t(' — Khá sát tải', ' — Tight schedule')
-                  : t(' — Vùng an toàn', ' — Healthy pace')}
+              {loadPct}% · {formatMinutes(totalTodayMinutes, lang)} / {formatMinutes(todayCapacity, lang)}
             </span>
           </div>
         </div>
 
         <div className="today-hero__actions">
-          <Button type="button" onClick={() => onOpenAssistant('schedule')}>
-            ✦ {t('Lập & Cân bằng lịch AI', 'AI Smart Schedule')}
-          </Button>
           <Button type="button" variant="secondary" onClick={onNewGoal}>
-            ＋ {t('Mục tiêu mới', 'New Goal')}
+            <IconPlus size={14} /> {t('Mục tiêu', 'Goal')}
           </Button>
           <Button type="button" variant="secondary" onClick={onNewProject}>
-            ＋ {t('Dự án mới', 'New Project')}
+            <IconPlus size={14} /> {t('Dự án', 'Project')}
+          </Button>
+          <Button
+            type="button"
+            onClick={() =>
+              onOpenAI(
+                overdueActions.length > 0
+                  ? t('Dời các việc quá hạn sang khung giờ trống tuần này', 'Reschedule my overdue tasks into open slots this week')
+                  : undefined,
+              )
+            }
+          >
+            <IconSparkles size={14} /> {t('Trợ lý AI', 'AI Assistant')}
           </Button>
         </div>
       </section>
@@ -360,10 +357,7 @@ export function DashboardHome({
           type="text"
           value={quickTitle}
           onChange={(e) => setQuickTitle(e.target.value)}
-          placeholder={t(
-            'Thêm nhanh việc lẻ / lịch đột xuất cho hôm nay (VD: Họp nhóm 15h, Nộp báo cáo)...',
-            'Quick-add a standalone task or sudden meeting for today...',
-          )}
+          placeholder={t('Thêm việc nhanh cho hôm nay…', 'Quick-add a task for today…')}
           aria-label={t('Thêm nhanh công việc hôm nay', 'Quick add today task')}
           maxLength={160}
         />
@@ -373,91 +367,73 @@ export function DashboardHome({
           aria-label={t('Mức ưu tiên', 'Priority')}
         >
           <option value="URGENT">{t('Khẩn cấp', 'Urgent')}</option>
-          <option value="HIGH">{t('Ưu tiên cao', 'High')}</option>
+          <option value="HIGH">{t('Cao', 'High')}</option>
           <option value="MEDIUM">{t('Trung bình', 'Medium')}</option>
           <option value="LOW">{t('Thấp', 'Low')}</option>
         </select>
         <select
           value={quickDuration}
           onChange={(e) => setQuickDuration(e.target.value)}
-          aria-label={t('Thời lượng ước tính', 'Estimated duration')}
+          aria-label={t('Thời lượng', 'Duration')}
         >
-          <option value="15">15 {t('phút', 'min')}</option>
-          <option value="30">30 {t('phút', 'min')}</option>
-          <option value="45">45 {t('phút', 'min')}</option>
-          <option value="60">60 {t('phút', 'min')}</option>
-          <option value="90">90 {t('phút', 'min')}</option>
+          <option value="15">15{t('p', 'm')}</option>
+          <option value="30">30{t('p', 'm')}</option>
+          <option value="45">45{t('p', 'm')}</option>
+          <option value="60">60{t('p', 'm')}</option>
+          <option value="90">90{t('p', 'm')}</option>
         </select>
         <Button type="submit" disabled={quickBusy || !quickTitle.trim()}>
-          {quickBusy ? t('Đang thêm…', 'Adding…') : t('＋ Thêm việc ngay', '＋ Add now')}
+          <IconPlus size={14} /> {quickBusy ? '…' : t('Thêm', 'Add')}
         </Button>
       </form>
 
       <section className="today-stats">
         <article className={`today-stat ${overdueActions.length > 0 ? 'today-stat--warn' : ''}`}>
-          <span className="today-stat__label">{t('VIỆC QUÁ HẠN', 'OVERDUE')}</span>
+          <span className="today-stat__label">{t('Quá hạn', 'Overdue')}</span>
           <strong>{actionsLoaded ? overdueActions.length : '—'}</strong>
-          <small>
-            {overdueActions.length > 0
-              ? t('Cần xử lý hoặc dời lịch', 'Needs action or reschedule')
-              : t('Không có việc tồn đọng', 'All caught up')}
-          </small>
         </article>
         <article className="today-stat">
-          <span className="today-stat__label">{t('VIỆC ĐANG MỞ', 'OPEN ACTIONS')}</span>
+          <span className="today-stat__label">{t('Đang mở', 'Open')}</span>
           <strong>{actionsLoaded ? totalOpen : '—'}</strong>
-          <small>{t('Tổng bước thực thi cần hoàn thành', 'Remaining active steps')}</small>
         </article>
         <article className="today-stat">
-          <span className="today-stat__label">{t('ĐÃ HOÀN THÀNH', 'COMPLETED ACTIONS')}</span>
+          <span className="today-stat__label">{t('Hoàn thành', 'Completed')}</span>
           <strong>{actionsLoaded ? totalCompleted : '—'}</strong>
-          <small>
-            {completedTodayActions.length > 0
-              ? t(`+${completedTodayActions.length} hoàn thành hôm nay`, `+${completedTodayActions.length} done today`)
-              : t('Tổng hành động đã xong', 'Total completed steps')}
-          </small>
         </article>
         <article className="today-stat">
-          <span className="today-stat__label">{t('MỤC TIÊU · DỰ ÁN', 'GOALS · PROJECTS')}</span>
+          <span className="today-stat__label">{t('Mục tiêu · Dự án', 'Goals · Projects')}</span>
           <strong>
             {baseDataLoaded ? `${activeGoals.length} · ${activeProjects.length}` : '—'}
           </strong>
-          <small>{t('Đang theo dõi trong không gian này', 'Active in this workspace')}</small>
         </article>
       </section>
 
       <div className="today-grid">
         <section className="panel">
           <div className="today-section-head">
-            <div>
-              <h3>{t('Danh sách hành động trọng tâm', 'Today’s focus queue')}</h3>
-              <span>
-                {t(
-                  'Tick để hoàn thành ngay hoặc bấm Bắt đầu để tập trung',
-                  'Check off when done or start focusing right away',
-                )}
-              </span>
-            </div>
+            <h3>{t('Việc cần làm hôm nay', 'Today’s focus')}</h3>
             {overdueActions.length > 0 && (
               <button
                 type="button"
                 className="text-link"
-                onClick={() => onOpenAssistant('schedule')}
+                onClick={() =>
+                  onOpenAI(t('Dời các việc quá hạn sang khung giờ trống tuần này', 'Reschedule my overdue tasks'))
+                }
               >
-                ✦ {t('Dời việc quá hạn', 'Reschedule overdue')}
+                {t('Dời việc quá hạn', 'Reschedule overdue')}
               </button>
             )}
           </div>
 
           {actionsLoadError ? (
             <div className="inline-error">
-              {t('Không tải được danh sách công việc.', 'Could not load actions.')}{' '}
+              {t('Không tải được công việc.', 'Could not load actions.')}{' '}
               <button type="button" className="text-link" onClick={onRetryActions}>
                 {t('Thử lại', 'Try again')}
               </button>
             </div>
           ) : !actionsLoaded ? (
-            <p className="empty-line">{t('Đang tải công việc…', 'Loading actions…')}</p>
+            <p className="empty-line">{t('Đang tải…', 'Loading…')}</p>
           ) : (
             <div className="today-task-group">
               {overdueActions.length > 0 && (
@@ -474,8 +450,8 @@ export function DashboardHome({
                   <div className="today-group-label">
                     <span>
                       {t(
-                        `Trọng tâm hôm nay (${todayPriorityActions.length})`,
-                        `Today’s focus (${todayPriorityActions.length})`,
+                        `Hôm nay (${todayPriorityActions.length})`,
+                        `Focus (${todayPriorityActions.length})`,
                       )}
                     </span>
                   </div>
@@ -483,16 +459,12 @@ export function DashboardHome({
                 </>
               ) : overdueActions.length === 0 ? (
                 <div className="empty-state">
-                  <span className="empty-state__icon">✓</span>
-                  <h3>{t('Chưa có công việc nào cần làm hôm nay', 'No open actions for today')}</h3>
-                  <p>
-                    {t(
-                      'Bạn có thể thêm nhanh một việc lẻ ở thanh phía trên, hoặc dùng Trợ lý AI để biến ý tưởng mơ hồ thành lộ trình rõ ràng.',
-                      'Quick-add a standalone task above, or use the AI Planner to turn a fuzzy idea into concrete steps.',
-                    )}
-                  </p>
-                  <Button type="button" variant="secondary" onClick={() => onOpenAssistant('discovery')}>
-                    ✦ {t('Khám phá mục tiêu cùng AI', 'Discover goals with AI')}
+                  <span className="empty-state__icon">
+                    <IconCheck size={20} />
+                  </span>
+                  <h3>{t('Chưa có việc nào hôm nay', 'Clear schedule today')}</h3>
+                  <Button type="button" variant="secondary" onClick={() => onOpenAI()}>
+                    <IconSparkles size={14} /> {t('Lên kế hoạch cùng AI', 'Plan with AI')}
                   </Button>
                 </div>
               ) : null}
@@ -502,8 +474,8 @@ export function DashboardHome({
                   <div className="today-group-label">
                     <span>
                       {t(
-                        `Đã hoàn thành hôm nay (${completedTodayActions.length})`,
-                        `Completed today (${completedTodayActions.length})`,
+                        `Đã xong (${completedTodayActions.length})`,
+                        `Done (${completedTodayActions.length})`,
                       )}
                     </span>
                   </div>
@@ -517,24 +489,21 @@ export function DashboardHome({
         <div className="today-column">
           <section className="panel">
             <div className="today-section-head">
-              <div>
-                <h3>{t('Lịch trình hôm nay', 'Today’s schedule')}</h3>
-                <span>{t(`${todaySchedules.length} khung giờ đã xếp`, `${todaySchedules.length} time blocks`)}</span>
-              </div>
+              <h3>{t('Lịch hôm nay', 'Schedule')}</h3>
               <button type="button" className="text-link" onClick={onOpenPlanning}>
-                {t('Mở lịch', 'Open calendar')} →
+                {t('Lịch trình', 'Calendar')} →
               </button>
             </div>
 
             {schedulesLoadError ? (
               <div className="inline-error">
-                {t('Không tải được lịch trình.', 'Could not load schedule.')}{' '}
+                {t('Không tải được lịch.', 'Could not load schedule.')}{' '}
                 <button type="button" className="text-link" onClick={onRetrySchedules}>
                   {t('Thử lại', 'Try again')}
                 </button>
               </div>
             ) : !schedulesLoaded ? (
-              <p className="empty-line">{t('Đang tải lịch hôm nay…', 'Loading schedule…')}</p>
+              <p className="empty-line">{t('Đang tải…', 'Loading…')}</p>
             ) : todaySchedules.length > 0 ? (
               <div className="today-timeline">
                 {todaySchedules.map((s) => {
@@ -551,11 +520,8 @@ export function DashboardHome({
                         {formatTimeRange(s.startAt, s.endAt)}
                       </span>
                       <div className="today-slot__info">
-                        <strong>{act?.title ?? t('Công việc đã xếp lịch', 'Scheduled action')}</strong>
-                        <small>
-                          {proj?.name ?? goal?.title ?? t('Việc lẻ', 'Standalone')} ·{' '}
-                          {act ? translateStatus(act.status, lang) : ''}
-                        </small>
+                        <strong>{act?.title ?? t('Đã xếp lịch', 'Scheduled')}</strong>
+                        <small>{proj?.name ?? goal?.title ?? t('Việc lẻ', 'Standalone')}</small>
                       </div>
                       {act && (
                         <button
@@ -563,7 +529,7 @@ export function DashboardHome({
                           className="today-mini-btn"
                           onClick={() => onOpenExecution(act)}
                         >
-                          {t('Ghi nhận', 'Log')}
+                          {t('Ghi', 'Log')}
                         </button>
                       )}
                     </div>
@@ -572,16 +538,18 @@ export function DashboardHome({
               </div>
             ) : (
               <div className="empty-state">
-                <span className="empty-state__icon">▤</span>
-                <h3>{t('Chưa có khung giờ nào hôm nay', 'No time blocks today')}</h3>
-                <p>
-                  {t(
-                    'Để Trợ lý AI tự tìm khung giờ trống an toàn cho các việc ưu tiên của bạn.',
-                    'Let the Smart Scheduler pack your top actions into conflict-free slots.',
-                  )}
-                </p>
-                <Button type="button" variant="secondary" onClick={() => onOpenAssistant('schedule')}>
-                  ✦ {t('Xếp lịch thông minh', 'Auto-schedule with AI')}
+                <span className="empty-state__icon">
+                  <IconCalendar size={20} />
+                </span>
+                <h3>{t('Chưa có khung giờ hôm nay', 'No blocks today')}</h3>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() =>
+                    onOpenAI(t('Sắp xếp lịch cho các việc ưu tiên hôm nay', 'Schedule my priority tasks for today'))
+                  }
+                >
+                  <IconSparkles size={14} /> {t('Nhờ AI xếp lịch', 'Schedule with AI')}
                 </Button>
               </div>
             )}
@@ -589,29 +557,22 @@ export function DashboardHome({
 
           <section className="panel">
             <div className="today-section-head">
-              <div>
-                <h3>{t('Nhịp độ Mục tiêu', 'Goal momentum')}</h3>
-                <span>{t(`${activeGoals.length} mục tiêu đang mở`, `${activeGoals.length} active goals`)}</span>
-              </div>
+              <h3>{t('Mục tiêu', 'Goals')}</h3>
               <button type="button" className="text-link" onClick={onViewGoals}>
-                {t('Quản lý cấu trúc', 'Manage structure')} →
+                {t('Tất cả', 'All')} →
               </button>
             </div>
 
             {!baseDataLoaded ? (
-              <p className="empty-line">{t('Đang tải mục tiêu…', 'Loading goals…')}</p>
+              <p className="empty-line">{t('Đang tải…', 'Loading…')}</p>
             ) : activeGoals.length === 0 ? (
               <div className="empty-state">
-                <span className="empty-state__icon">◎</span>
-                <h3>{t('Chưa có Mục tiêu nào', 'No goals yet')}</h3>
-                <p>
-                  {t(
-                    'Bắt đầu bằng 1 mục tiêu quan trọng nhất, hoặc nhập ý tưởng mông lung để AI gợi ý lộ trình.',
-                    'Create your first key outcome, or let AI clarify a rough intention.',
-                  )}
-                </p>
+                <span className="empty-state__icon">
+                  <IconTarget size={20} />
+                </span>
+                <h3>{t('Chưa có mục tiêu', 'No goals yet')}</h3>
                 <Button type="button" variant="secondary" onClick={onNewGoal}>
-                  ＋ {t('Tạo mục tiêu đầu tiên', 'Create first goal')}
+                  <IconPlus size={14} /> {t('Tạo mục tiêu', 'New goal')}
                 </Button>
               </div>
             ) : (
@@ -621,14 +582,20 @@ export function DashboardHome({
                     activeProjects.filter((p) => p.goalId === goal.id).map((p) => p.id),
                   );
                   const goalActions = activeActions.filter(
-                    (a) => a.goalId === goal.id || (a.projectId !== null && childProjectIds.has(a.projectId)),
+                    (a) =>
+                      a.goalId === goal.id ||
+                      (a.projectId !== null && childProjectIds.has(a.projectId)),
                   );
                   const goalMilestones = milestones.filter(
-                    (m) => m.goalId === goal.id || (m.projectId !== null && childProjectIds.has(m.projectId)),
+                    (m) =>
+                      m.goalId === goal.id ||
+                      (m.projectId !== null && childProjectIds.has(m.projectId)),
                   );
                   const doneCount = goalActions.filter((a) => a.status === 'COMPLETED').length;
                   const isIntentionOnly =
-                    goalActions.length === 0 && childProjectIds.size === 0 && goalMilestones.length === 0;
+                    goalActions.length === 0 &&
+                    childProjectIds.size === 0 &&
+                    goalMilestones.length === 0;
                   const pct = goalActions.length
                     ? Math.round((doneCount / goalActions.length) * 100)
                     : 0;
@@ -640,13 +607,12 @@ export function DashboardHome({
                           <strong>{goal.title}</strong>
                           <small>
                             {translateStatus(goal.priorityTier, lang)}
-                            {goal.timeAllocationWeight ? ` · ${goal.timeAllocationWeight}%` : ''}
                             {goal.targetDate ? ` · ${formatDateLabel(goal.targetDate, '', lang)}` : ''}
                           </small>
                         </div>
                         {isIntentionOnly ? (
                           <span className="today-pill today-pill--intention">
-                            {t('Mới là dự định', 'Intention only')}
+                            {t('Chưa có việc', 'Unplanned')}
                           </span>
                         ) : (
                           <span className="today-pill">{pct}%</span>
@@ -660,33 +626,33 @@ export function DashboardHome({
                           </div>
                           <div className="today-goal-card__foot">
                             <span>
-                              {doneCount}/{goalActions.length} {t('hành động', 'actions')} ·{' '}
-                              {goalMilestones.filter((m) => m.status === 'COMPLETED').length}/
-                              {goalMilestones.length} {t('cột mốc', 'milestones')}
+                              {doneCount}/{goalActions.length} {t('việc', 'tasks')}
                             </span>
                             <button
                               type="button"
                               className="text-link"
                               onClick={() => onOpenGoal(goal)}
                             >
-                              {t('Chi tiết', 'Open')} →
+                              {t('Mở', 'Open')} →
                             </button>
                           </div>
                         </>
                       ) : (
                         <div className="today-goal-card__foot">
-                          <span>
-                            {t(
-                              'Chưa có dự án hoặc hành động thực thi nào.',
-                              'No projects or concrete actions yet.',
-                            )}
-                          </span>
+                          <span />
                           <button
                             type="button"
                             className="text-link"
-                            onClick={() => onOpenAssistant('discovery', goal.title)}
+                            onClick={() =>
+                              onOpenAI(
+                                t(
+                                  `Lên kế hoạch chi tiết cho mục tiêu: ${goal.title}`,
+                                  `Create a plan for goal: ${goal.title}`,
+                                ),
+                              )
+                            }
                           >
-                            ✦ {t('Nhờ AI rã việc', 'Break down with AI')}
+                            {t('Lên kế hoạch AI', 'Plan with AI')}
                           </button>
                         </div>
                       )}

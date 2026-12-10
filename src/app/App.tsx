@@ -6,10 +6,8 @@ import {
   useState,
   type FormEvent,
 } from 'react';
-import { Button } from '../components/ui/Button';
 import { Loading } from '../components/ui/Loading';
 import { Toast } from '../components/ui/Toast';
-import { GoalAssistantPage } from '../features/assistant/GoalAssistantPage';
 import { AuthScreen } from '../features/auth/AuthScreen';
 import { DashboardHome } from '../features/dashboard/DashboardHome';
 import { GoalModals, type GoalModalType } from '../features/goals/GoalModals';
@@ -92,7 +90,7 @@ export function App() {
   const [executionAction, setExecutionAction] = useState<Action | null>(null);
   const [executionData, setExecutionData] = useState<Execution | null>(null);
   const [planningDate] = useState(todayISO());
-  const [aiTab, setAiTab] = useState<'discovery' | 'schedule'>('discovery');
+  const [isAIOpen, setIsAIOpen] = useState(false);
   const [aiSeedPrompt, setAiSeedPrompt] = useState('');
 
   const { notice, notify, dismissNotice } = useNotice();
@@ -213,7 +211,6 @@ export function App() {
     return () => { active = false; };
   }, [handleError, loadBase, refreshWorkspaces]);
 
-  // Load selected Goal progress ONLY (never wipe milestones or actions when selectedGoal is null!)
   useEffect(() => {
     if (!user || !selectedGoal) {
       setProgress(null);
@@ -262,7 +259,6 @@ export function App() {
     return () => { active = false; };
   }, [user, selectedGoal, measurementRefresh, handleError]);
 
-  // Load schedules when inside a workspace (needed by Today, Widgets, and Quick AI Drawer)
   useEffect(() => {
     if (!user || !workspace || page === 'workspaces') return;
     let active = true;
@@ -290,7 +286,6 @@ export function App() {
     return () => { active = false; };
   }, [page, user, workspace, scheduleRefresh, handleError]);
 
-  // Refresh actions on demand
   useEffect(() => {
     if (!user || !workspace || page === 'workspaces' || actionRefresh === 0) return;
     let active = true;
@@ -312,21 +307,20 @@ export function App() {
     return () => { active = false; };
   }, [page, user, workspace, actionRefresh, handleError]);
 
-  const { overdueCount, unscheduledCount, todayPendingCount } = useMemo(() => {
+  const todayPendingCount = useMemo(() => {
     const today = todayISO();
     const open = actions.filter((a) => !a.archivedAt && a.status !== 'COMPLETED' && a.status !== 'CANCELLED');
-    const scheduledIds = new Set(upcomingSchedules.map((s) => s.actionId));
     const overdue = open.filter((a) => a.dueDate && a.dueDate < today).length;
     const dueToday = open.filter(
       (a) => a.dueDate === today || a.scheduledDate === today || a.status === 'IN_PROGRESS',
     ).length;
-    const unsched = open.filter((a) => !scheduledIds.has(a.id)).length;
-    return {
-      overdueCount: overdue,
-      unscheduledCount: unsched,
-      todayPendingCount: overdue + dueToday,
-    };
-  }, [actions, upcomingSchedules]);
+    return overdue + dueToday;
+  }, [actions]);
+
+  function openAIWithPrompt(prompt = '') {
+    setAiSeedPrompt(prompt);
+    setIsAIOpen(true);
+  }
 
   async function authenticated(userContext: UserContext, options?: { seedDemo?: boolean }) {
     setUser(userContext);
@@ -342,24 +336,11 @@ export function App() {
           await refreshWorkspaces();
         }
         await openWorkspace(target);
-        notify({
-          kind: 'success',
-          text: t(
-            'Đã mở Không gian mẫu đầy đủ dữ liệu thực tế! Bạn có thể trải nghiệm ngay mọi tính năng.',
-            'Sample workspace ready! Explore Today, AI Planner, Calendar, Review, and Widgets.',
-          ),
-        });
+        notify({ kind: 'success', text: t('Đã mở Không gian mẫu.', 'Sample workspace ready.') });
         return;
       }
       setPage('workspaces');
       await refreshWorkspaces();
-      notify({
-        kind: 'success',
-        text: t(
-          'Đăng nhập thành công. Chọn một Không gian hoặc tạo mới để bắt đầu.',
-          'You’re signed in. Choose a workspace or create one to get started.',
-        ),
-      });
     } catch (error) {
       handleError(error);
     } finally {
@@ -376,7 +357,7 @@ export function App() {
       setWorkspaceName('');
       setShowCreateWorkspace(false);
       await refreshWorkspaces();
-      notify({ kind: 'success', text: t(`Đã tạo không gian "${created.name}".`, `${created.name} created.`) });
+      notify({ kind: 'success', text: t(`Đã tạo "${created.name}".`, `${created.name} created.`) });
     } catch (error) {
       handleError(error);
     } finally {
@@ -390,10 +371,6 @@ export function App() {
       const created = await api.createDemoWorkspace(lang);
       await refreshWorkspaces();
       await openWorkspace(created);
-      notify({
-        kind: 'success',
-        text: t(`Đã khởi tạo và mở "${created.name}".`, `Created and opened "${created.name}".`),
-      });
     } catch (error) {
       handleError(error);
     } finally {
@@ -403,10 +380,7 @@ export function App() {
 
   async function deleteWorkspace(selected: Workspace) {
     const confirmed = window.confirm(
-      t(
-        `Xóa không gian “${selected.name}” cùng toàn bộ Mục tiêu, Dự án, Công việc, lịch và chỉ số bên trong? Hành động này không thể hoàn tác.`,
-        `Delete “${selected.name}” and all of its Projects, Goals, Actions, schedules, and measurements? This cannot be undone.`,
-      ),
+      t(`Xóa không gian “${selected.name}”?`, `Delete workspace “${selected.name}”?`),
     );
     if (!confirmed) return;
     setWorkspaceBusy(true);
@@ -434,11 +408,7 @@ export function App() {
   }
 
   async function logout() {
-    try {
-      await api.logout();
-    } catch {
-      /* Local token disposal still completes sign out. */
-    }
+    try { await api.logout(); } catch { /* ignore */ }
     clearToken();
     setUser(null);
     setWorkspace(null);
@@ -449,6 +419,7 @@ export function App() {
     setActions([]);
     setSelectedGoal(null);
     setSelectedProject(null);
+    setIsAIOpen(false);
     setPage('home');
     setWorkspaces([]);
   }
@@ -470,7 +441,7 @@ export function App() {
       setSelectedProject(project);
       setPage('goals');
       setModal(null);
-      notify({ kind: 'success', text: t('Đã tạo Dự án mới.', 'Project created.') });
+      notify({ kind: 'success', text: t('Đã tạo Dự án.', 'Project created.') });
     } catch (error) {
       handleError(error);
     } finally {
@@ -498,7 +469,7 @@ export function App() {
       await loadBase();
       setSelectedGoal(result);
       setModal(null);
-      notify({ kind: 'success', text: t('Đã tạo Mục tiêu mới.', 'Goal created.') });
+      notify({ kind: 'success', text: t('Đã tạo Mục tiêu.', 'Goal created.') });
     } catch (error) {
       handleError(error);
     } finally {
@@ -550,7 +521,7 @@ export function App() {
       });
       await loadBase();
       setModal(null);
-      notify({ kind: 'success', text: t('Đã thêm Công việc mới.', 'Action added.') });
+      notify({ kind: 'success', text: t('Đã thêm Công việc.', 'Action added.') });
     } catch (error) {
       handleError(error);
     } finally {
@@ -570,7 +541,7 @@ export function App() {
             ? measurementTarget === 'true'
             : measurementTarget;
       if (typeof targetValue === 'number' && !Number.isFinite(targetValue)) {
-        notify({ kind: 'error', text: t('Vui lòng nhập giá trị số hợp lệ.', 'Enter a valid numeric target.') });
+        notify({ kind: 'error', text: t('Nhập giá trị số hợp lệ.', 'Enter a valid number.') });
         return;
       }
     }
@@ -589,7 +560,7 @@ export function App() {
       setMeasurementUnit('');
       setMeasurementTarget('');
       setMeasurementFormOpen(false);
-      notify({ kind: 'success', text: t('Đã thêm Chỉ số đo.', 'Measurement added.') });
+      notify({ kind: 'success', text: t('Đã thêm Chỉ số.', 'Measurement added.') });
     } catch (error) {
       handleError(error);
     } finally {
@@ -607,7 +578,7 @@ export function App() {
           ? raw === 'true'
           : raw;
     if (typeof value === 'number' && !Number.isFinite(value)) {
-      notify({ kind: 'error', text: t('Vui lòng nhập số hợp lệ.', 'Enter a valid number.') });
+      notify({ kind: 'error', text: t('Nhập số hợp lệ.', 'Enter a valid number.') });
       return;
     }
     try {
@@ -617,7 +588,7 @@ export function App() {
         [measurement.id]: [record, ...(items[measurement.id] ?? [])],
       }));
       setMeasurementValues((items) => ({ ...items, [measurement.id]: '' }));
-      notify({ kind: 'success', text: t('Đã ghi nhận giá trị mới.', 'Value recorded.') });
+      notify({ kind: 'success', text: t('Đã ghi nhận.', 'Recorded.') });
     } catch (error) {
       handleError(error);
     }
@@ -635,7 +606,7 @@ export function App() {
           : target
       : null;
     if (typeof targetValue === 'number' && !Number.isFinite(targetValue)) {
-      notify({ kind: 'error', text: t('Vui lòng nhập mục tiêu số hợp lệ.', 'Enter a valid numeric target.') });
+      notify({ kind: 'error', text: t('Nhập số hợp lệ.', 'Enter a valid number.') });
       return;
     }
     try {
@@ -646,7 +617,7 @@ export function App() {
       });
       setMeasurements((items) => items.map((item) => (item.id === updated.id ? updated : item)));
       setEditingMeasurement(null);
-      notify({ kind: 'success', text: t('Đã cập nhật Chỉ số đo.', 'Measurement updated.') });
+      notify({ kind: 'success', text: t('Đã cập nhật.', 'Updated.') });
     } catch (error) {
       handleError(error);
     }
@@ -677,7 +648,7 @@ export function App() {
         executionNote: String(data.get('executionNote')).trim() || null,
       });
       setModal(null);
-      notify({ kind: 'success', text: t('Đã lưu nhật ký thực thi.', 'Execution details saved.') });
+      notify({ kind: 'success', text: t('Đã lưu ghi nhận.', 'Execution saved.') });
     } catch (error) {
       handleError(error);
     } finally {
@@ -685,16 +656,10 @@ export function App() {
     }
   }
 
-  function openAssistant(tab: 'discovery' | 'schedule' = 'discovery', seedPrompt = '') {
-    setAiTab(tab);
-    setAiSeedPrompt(seedPrompt);
-    setPage('assistant');
-  }
-
   if (booting) {
     return (
       <div className="boot-screen">
-        <Loading label={t('Đang khôi phục phiên làm việc…', 'Restoring your session…')} />
+        <Loading label={t('Đang tải…', 'Loading…')} />
       </div>
     );
   }
@@ -708,13 +673,6 @@ export function App() {
     );
   }
 
-  const headingActions =
-    page === 'assistant' ? (
-      <Button variant="secondary" onClick={() => setPage('goals')}>
-        {t('Chuyển sang lập kế hoạch thủ công', 'Continue manually')}
-      </Button>
-    ) : null;
-
   return (
     <>
       <AppLayout
@@ -724,15 +682,19 @@ export function App() {
         workspace={workspace}
         selectedProjectName={selectedProject?.name}
         todayPendingCount={todayPendingCount}
-        overdueCount={overdueCount}
-        unscheduledCount={unscheduledCount}
-        headingActions={headingActions}
+        isAIOpen={isAIOpen}
+        setIsAIOpen={setIsAIOpen}
+        aiSeedPrompt={aiSeedPrompt}
+        onClearAISeedPrompt={() => setAiSeedPrompt('')}
+        onAIDataMutated={async () => {
+          await loadBase();
+          setScheduleRefresh((v) => v + 1);
+          setMeasurementRefresh((v) => v + 1);
+        }}
         notice={notice}
         onDismissNotice={dismissNotice}
         onLogout={() => void logout()}
         onManageWorkspaces={() => setPage('workspaces')}
-        onLaunchAIDiscovery={(prompt) => openAssistant('discovery', prompt)}
-        onLaunchAISmartSchedule={() => openAssistant('schedule')}
       >
         {page === 'workspaces' && (
           <WorkspaceManager
@@ -783,15 +745,11 @@ export function App() {
                 estimatedDurationMinutes: input.estimatedDurationMinutes,
               });
               setActions((prev) => [created, ...prev]);
-              notify({ kind: 'success', text: t('Đã thêm công việc vào danh sách hôm nay.', 'Added to today’s queue.') });
+              notify({ kind: 'success', text: t('Đã thêm công việc.', 'Task added.') });
             }}
             onUpdateActionStatus={async (action, status) => {
               const updated = await api.updateActionStatus(action.id, status);
               setActions((prev) => prev.map((item) => (item.id === action.id ? updated : item)));
-              notify({
-                kind: 'success',
-                text: status === 'COMPLETED' ? t('Đã hoàn thành công việc!', 'Action completed!') : t('Đã cập nhật trạng thái.', 'Status updated.'),
-              });
             }}
             onOpenGoal={(goal) => {
               setSelectedProject(null);
@@ -800,33 +758,13 @@ export function App() {
             }}
             onOpenExecution={(action) => void openExecution(action)}
             onOpenPlanning={() => setPage('planning')}
-            onOpenAssistant={openAssistant}
+            onOpenAI={openAIWithPrompt}
             onRetryActions={() => setActionRefresh((value) => value + 1)}
             onRetrySchedules={() => setScheduleRefresh((value) => value + 1)}
             onViewGoals={() => {
               setSelectedProject(null);
               setPage('goals');
             }}
-          />
-        )}
-
-        {page === 'assistant' && (
-          <GoalAssistantPage
-            initialTab={aiTab}
-            initialPrompt={aiSeedPrompt}
-            onApplied={async () => {
-              await loadBase();
-              setPage('goals');
-              notify({
-                kind: 'success',
-                text: t('Đã thêm cấu trúc kế hoạch đã duyệt vào không gian của bạn.', 'Approved goal structure added to your workspace.'),
-              });
-            }}
-            onScheduleApplied={async () => {
-              await loadBase();
-              setScheduleRefresh((v) => v + 1);
-            }}
-            onManual={() => setPage('goals')}
           />
         )}
 
@@ -943,13 +881,14 @@ export function App() {
               await loadBase();
             }}
             onOpenExecution={openExecution}
-            onBreakdownWithAI={(goalTitle) => openAssistant('discovery', goalTitle)}
+            onBreakdownWithAI={(goalTitle) => openAIWithPrompt(goalTitle)}
             busy={busy}
           />
         )}
 
         {page === 'planning' && (
           <PlanningCalendar
+            key={`cal-${scheduleRefresh}`}
             actions={actions}
             goals={goals}
             projects={projects}
@@ -966,7 +905,7 @@ export function App() {
               setPage('goals');
             }}
             onLogExecution={(action) => void openExecution(action)}
-            onOpenSmartSchedule={() => openAssistant('schedule')}
+            onOpenSmartSchedule={() => openAIWithPrompt('')}
           />
         )}
 
@@ -989,7 +928,7 @@ export function App() {
             onQuickAddAction={async (title) => {
               const created = await api.createAction({ title, dueDate: todayISO(), priority: 'MEDIUM' });
               setActions((prev) => [created, ...prev]);
-              notify({ kind: 'success', text: t(`Đã tạo công việc "${title}".`, `Created action "${title}".`) });
+              notify({ kind: 'success', text: t(`Đã thêm "${title}".`, `Added "${title}".`) });
             }}
             onToggleActionDone={async (action) => {
               const next = action.status === 'COMPLETED' ? 'TODO' : 'COMPLETED';
@@ -1005,7 +944,7 @@ export function App() {
                 actualDurationMinutes: minutes,
                 executionNote: note,
               });
-              notify({ kind: 'success', text: t('Đã lưu phiên tập trung vào nhật ký thực thi.', 'Focus session recorded.') });
+              notify({ kind: 'success', text: t('Đã lưu phiên tập trung.', 'Focus session saved.') });
             }}
           />
         )}

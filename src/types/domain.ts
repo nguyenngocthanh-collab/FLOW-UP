@@ -281,3 +281,52 @@ export interface SmartScheduleAnalysis {
   proposedSchedules: ProposedScheduleSlot[];
   rescheduleSuggestions: RescheduleSuggestion[];
 }
+
+export interface AgentQuestion {
+  id: string;
+  question: string;
+  options: string[];
+  recommendedOption?: string;
+  allowCustom: boolean;
+}
+
+export interface AgentReceiptItem {
+  label: string;
+  detail?: string;
+}
+
+export interface AgentUndoRecord {
+  createdGoalIds: string[];
+  createdProjectIds: string[];
+  createdMilestoneIds: string[];
+  createdActionIds: string[];
+  createdMeasurementIds: string[];
+  createdScheduleIds: string[];
+  movedSchedules: Array<{ scheduleId: string; startAt: string; endAt: string }>;
+  shiftedActions: Array<{ actionId: string; dueDate: string | null; scheduledDate: string | null }>;
+}
+
+export interface AgentChatResponse {
+  status: 'OUT_OF_SCOPE' | 'ASK_QUESTIONS' | 'EXECUTED' | 'NEEDS_CONFIRMATION' | 'INFO';
+  reply: string;
+  intent: 'SCHEDULE_ADJUST' | 'GOAL_PLAN' | 'WORKSPACE_SUMMARY' | 'OUT_OF_SCOPE';
+  contextHint?: string;
+  questions?: AgentQuestion[];
+  questionContext?: {
+    originalPrompt: string;
+    intent: 'SCHEDULE_ADJUST' | 'GOAL_PLAN';
+  };
+  receipt?: {
+    summary: string;
+    items: AgentReceiptItem[];
+    undo: AgentUndoRecord;
+  };
+  confirmation?: {
+    riskLevel: 'MODERATE' | 'HIGH';
+    reason: string;
+    primaryLabel: string;
+    primaryOperations: unknown[];
+    lighterLabel?: string;
+    lighterOperations?: unknown[];
+  };
+}

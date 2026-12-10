@@ -21,7 +21,7 @@ export interface WidgetContext {
 export interface WidgetDefinition {
   id: string;
   category: WidgetCategory;
-  icon: string;
+  icon: ComponentType<{ size?: number }>;
   titleVi: string;
   titleEn: string;
   descVi: string;

@@ -103,6 +103,62 @@
   align-items: center;
 }
 
+.load-bars {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 8px;
+  align-items: end;
+  padding-top: 6px;
+}
+
+.load-bar-col {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+}
+
+.load-bar-col strong {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.load-bar-col small {
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.load-bar-track {
+  width: 100%;
+  max-width: 28px;
+  border-radius: 7px;
+  background: var(--soft);
+  border: 1px solid var(--line);
+  display: flex;
+  align-items: flex-end;
+  overflow: hidden;
+}
+
+.load-bar-fill {
+  width: 100%;
+  border-radius: 6px;
+  transition: height 0.25s ease;
+}
+
+.load-bar-fill--healthy {
+  background: var(--green);
+}
+
+.load-bar-fill--tight {
+  background: var(--accent-amber);
+}
+
+.load-bar-fill--overloaded {
+  background: var(--accent-warm);
+}
+
 .w-select,
 .w-input,
 .w-textarea {

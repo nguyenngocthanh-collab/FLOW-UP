@@ -112,7 +112,6 @@ export function GoalReviewPage({ goals, projects, initialGoalId }: GoalReviewPag
     return () => { active = false; };
   }, [goalId, refresh, projects, lang]);
 
-  const selectedGoal = goals.find((goal) => goal.id === goalId);
   const weekStart = new Date(`${todayISO()}T00:00:00`);
   weekStart.setDate(weekStart.getDate() - 6);
   const completedThisWeek = workspaceActions.filter((action) =>
@@ -159,99 +158,69 @@ export function GoalReviewPage({ goals, projects, initialGoalId }: GoalReviewPag
 
       <section className="review-page__summary" aria-label={t('Tổng quan tuần này', 'Workspace weekly review')}>
         <article className="panel review-stat">
-          <span>{t('HOÀN THÀNH TUẦN NÀY', 'COMPLETED THIS WEEK')}</span>
+          <span>{t('Xong tuần này', 'Done this week')}</span>
           <strong>{completedThisWeek}</strong>
-          <small>{t('Công việc đã chốt trong 7 ngày gần nhất', 'Actions completed in last 7 days')}</small>
         </article>
         <article className="panel review-stat">
-          <span>{t('VIỆC QUÁ HẠN', 'OVERDUE ACTIONS')}</span>
+          <span>{t('Quá hạn', 'Overdue')}</span>
           <strong>{overdueActions}</strong>
-          <small>{t('Công việc đang mở đã quá hạn chót', 'Open work past its due date')}</small>
         </article>
         <article className="panel review-stat">
-          <span>{t('CỘT MỐC ĐẠT ĐƯỢC', 'MILESTONES ACHIEVED')}</span>
+          <span>{t('Cột mốc đạt', 'Milestones')}</span>
           <strong>{milestonesThisWeek}</strong>
-          <small>{t('Điểm kiểm chứng hoàn tất tuần này', 'Checkpoints completed this week')}</small>
         </article>
         <article className="panel review-stat">
-          <span>{t('CÔNG VIỆC LẺ ĐANG MỞ', 'OPEN STANDALONE TASKS')}</span>
+          <span>{t('Việc lẻ đang mở', 'Standalone')}</span>
           <strong>{standaloneWork}</strong>
-          <small>{t('Việc độc lập ngoài Mục tiêu & Dự án', 'Obligations without a Goal or Project')}</small>
         </article>
         <article className="panel review-stat">
-          <span>{t('DỰ ÁN ĐANG CHẠY', 'ACTIVE PROJECTS')}</span>
+          <span>{t('Dự án đang chạy', 'Active projects')}</span>
           <strong>{projects.filter((project) => project.status === 'ACTIVE').length}</strong>
-          <small>
-            {projects.filter((project) => project.status === 'COMPLETED').length}{' '}
-            {t('dự án đã hoàn thành', 'completed')}
-          </small>
         </article>
         <article className="panel review-stat">
-          <span>{t('KHỐI LƯỢNG ĐANG MỞ', 'OPEN WORKLOAD')}</span>
+          <span>{t('Việc đang mở', 'Open actions')}</span>
           <strong>{workspaceActions.filter((action) => action.status === 'TODO' || action.status === 'IN_PROGRESS').length}</strong>
-          <small>{t('Việc cần làm hoặc đang thực hiện', 'Actions to do or in progress')}</small>
         </article>
       </section>
 
       {!goals.length ? (
         <section className="panel">
-          <h2>{t('Chưa có Mục tiêu để tổng kết', 'No Goals to review')}</h2>
-          <p className="muted">
-            {t(
-              'Tạo một Mục tiêu để xem tiến độ thực tế, lịch sử đo lường và nhật ký thực thi tại đây.',
-              'Create a Goal to see its execution and measurement evidence here.',
-            )}
-          </p>
+          <h2>{t('Chưa có mục tiêu', 'No Goals yet')}</h2>
         </section>
       ) : error ? (
         <section className="panel inline-error" role="alert">
-          {t('Không thể tải dữ liệu tổng kết:', 'Review evidence could not be loaded:')} {error}
+          {t('Không tải được tổng kết:', 'Review unavailable:')} {error}
         </section>
       ) : loading && !data ? (
         <section className="panel">
-          <p className="muted">{t('Đang tổng hợp dữ liệu thực tế…', 'Loading saved evidence…')}</p>
+          <p className="muted">{t('Đang tải…', 'Loading…')}</p>
         </section>
       ) : (
         data && (
           <>
-            <section className="panel review-page__intro">
-              <span className="eyebrow">{t('TỔNG KẾT MỤC TIÊU · 30 NGÀY GẦN NHẤT', 'GOAL REVIEW · LAST 30 DAYS')}</span>
-              <h2>{selectedGoal?.title ?? t('Tổng kết Mục tiêu', 'Goal review')}</h2>
-              <p className="muted">
-                {t(
-                  'Tách bạch rõ ràng giữa Tiến độ Kết quả (KPI & Cột mốc) và Khối lượng Thực thi (Hành động) để phản ánh đúng hiệu quả.',
-                  'Outcome progress (KPIs & Milestones) is tracked cleanly alongside Action execution so effort never masks results.',
-                )}
-              </p>
-            </section>
-
             <div className="review-page__summary">
               <article className="panel review-stat">
-                <span>{t('TIẾN ĐỘ KẾT QUẢ', 'OUTCOME PROGRESS')}</span>
+                <span>{t('Tiến độ kết quả', 'Outcome progress')}</span>
                 <strong>
                   {data.progress.goalProgress.progressValue == null
-                    ? t('Chưa đủ dữ liệu', 'Not configured')
+                    ? '—'
                     : `${Math.round(data.progress.goalProgress.progressValue)}%`}
                 </strong>
-                <small>
-                  {outcomeFormula || translateStatus(data.progress.goalProgress.calculationStatus, lang)}
-                </small>
+                {outcomeFormula && <small>{outcomeFormula}</small>}
               </article>
               <article className="panel review-stat">
-                <span>{t('HÀNH ĐỘNG HOÀN THÀNH', 'ACTIONS COMPLETE')}</span>
+                <span>{t('Hành động hoàn thành', 'Actions complete')}</span>
                 <strong>
                   {data.actions.length
                     ? `${data.actions.filter((action) => action.status === 'COMPLETED').length} / ${data.actions.length}`
-                    : t('Chưa có việc', 'No active Actions')}
+                    : '0 / 0'}
                 </strong>
-                <small>{t('Tỷ lệ thực thi đầu việc, tách biệt với KPI kết quả', 'Completed work, separate from Goal outcome')}</small>
               </article>
               <article className="panel review-stat">
-                <span>{t('CHỈ SỐ ĐO ĐÃ GHI NHẬN', 'MEASUREMENTS WITH VALUES')}</span>
+                <span>{t('Chỉ số KPI đã đo', 'Measured KPIs')}</span>
                 <strong>
                   {data.measurements.filter((entry) => entry.history.length > 0).length} / {data.measurements.length}
                 </strong>
-                <small>{t('Chỉ số KPI thuộc Mục tiêu này', 'Saved records for this Goal')}</small>
               </article>
             </div>
 

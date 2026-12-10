@@ -4,6 +4,13 @@ import type { RouteHandler } from "../types.ts";
 import type { AIOperationType, AIProposalSelection } from "../../modules/ai-orchestration/index.ts";
 import { AIOrchestrationError } from "../../modules/ai-orchestration/index.ts";
 import { analyzeAndPlanSchedule, type CapacitySettings } from "../../modules/planning/smart-scheduler.ts";
+import {
+  executeAgentOperations,
+  runScopedAgentTurn,
+  undoAgentOperations,
+  type AgentOperation,
+  type UndoRecord,
+} from "../../modules/ai-orchestration/scoped-agent.service.ts";
 
 function aiStatus(code: string): number {
   if (code === "AI_UNAUTHENTICATED") return 401;
@@ -166,5 +173,72 @@ export function registerAIRoutes(router: Router): void {
     }
 
     sendSuccess(ctx.res, { appliedCount: results.filter((r) => r.success).length, results }, 200, ctx.corsOrigin);
+  });
+
+  // Unified Scoped Agent Chat routes (backend-controlled model selection)
+  router.post("/api/ai/agent/chat", async (ctx) => {
+    const body = bodyObject(ctx.body);
+    const message = typeof body?.message === "string" ? body.message.trim() : "";
+    const originalPrompt = typeof body?.originalPrompt === "string" ? body.originalPrompt.trim() : undefined;
+    if (!message && !originalPrompt) {
+      sendError(ctx.res, 400, "AI_INVALID_REQUEST", "Message is required.", ctx.corsOrigin);
+      return;
+    }
+    try {
+      const result = await runScopedAgentTurn(ctx.container, ctx.user!, {
+        message: message || originalPrompt || "",
+        originalPrompt,
+        answers: bodyObject(body?.answers) as Record<string, string> | undefined,
+        intentHint: body?.intentHint === "SCHEDULE_ADJUST" || body?.intentHint === "GOAL_PLAN" ? body.intentHint : undefined,
+        lang: body?.lang === "en" ? "en" : "vi",
+        today: typeof body?.today === "string" ? body.today : undefined,
+      });
+      sendSuccess(ctx.res, result, 200, ctx.corsOrigin);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "Agent request failed.";
+      sendError(ctx.res, 500, "AI_AGENT_ERROR", msg, ctx.corsOrigin);
+    }
+  });
+
+  router.post("/api/ai/agent/execute", async (ctx) => {
+    const body = bodyObject(ctx.body);
+    const operations = Array.isArray(body?.operations) ? (body.operations as AgentOperation[]) : [];
+    const lang = body?.lang === "en" ? "en" : "vi";
+    if (!operations.length) {
+      sendError(ctx.res, 400, "AI_INVALID_REQUEST", "Operations are required.", ctx.corsOrigin);
+      return;
+    }
+    try {
+      const executed = await executeAgentOperations(ctx.container, ctx.user!, operations, lang);
+      sendSuccess(
+        ctx.res,
+        {
+          summary: lang === "vi" ? `Đã áp dụng ${executed.items.length} thay đổi` : `Applied ${executed.items.length} change(s)`,
+          items: executed.items,
+          undo: executed.undo,
+        },
+        200,
+        ctx.corsOrigin,
+      );
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "Execution failed.";
+      sendError(ctx.res, 500, "AI_AGENT_EXECUTE_ERROR", msg, ctx.corsOrigin);
+    }
+  });
+
+  router.post("/api/ai/agent/undo", async (ctx) => {
+    const body = bodyObject(ctx.body);
+    const undo = bodyObject(body?.undo) as UndoRecord | null;
+    if (!undo) {
+      sendError(ctx.res, 400, "AI_INVALID_REQUEST", "Undo payload is required.", ctx.corsOrigin);
+      return;
+    }
+    try {
+      const reverted = await undoAgentOperations(ctx.container, ctx.user!, undo);
+      sendSuccess(ctx.res, { reverted }, 200, ctx.corsOrigin);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "Undo failed.";
+      sendError(ctx.res, 500, "AI_AGENT_UNDO_ERROR", msg, ctx.corsOrigin);
+    }
   });
 }

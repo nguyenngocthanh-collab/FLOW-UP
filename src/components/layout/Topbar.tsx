@@ -3,12 +3,15 @@ import { useI18n } from '../../lib/i18n';
 import { useTheme } from '../../lib/theme';
 import type { UserContext } from '../../types/domain';
 import { Button } from '../ui/Button';
+import { IconMenu, IconMoon, IconSparkles, IconSun } from '../ui/Icons';
 import './layout.css';
 
 interface TopbarProps {
   title: string;
   user: UserContext;
   showSignOut: boolean;
+  showAIButton: boolean;
+  onOpenAI: () => void;
   onOpenMobileMenu: () => void;
   onLogout: () => void;
 }
@@ -17,34 +20,47 @@ export function Topbar({
   title,
   user,
   showSignOut,
+  showAIButton,
+  onOpenAI,
   onOpenMobileMenu,
   onLogout,
 }: TopbarProps) {
-  const { lang, toggleLang, t, locale } = useI18n();
+  const { lang, toggleLang, t } = useI18n();
   const { theme, toggleTheme } = useTheme();
 
   return (
     <header className="topbar">
-      <button
-        type="button"
-        className="menu-toggle"
-        aria-label={t('Mở menu', 'Open menu')}
-        onClick={onOpenMobileMenu}
-      >
-        ☰
-      </button>
-      <div className="breadcrumbs">
-        <span>{t('Không gian', 'Workspace')}</span>
-        <b>/</b>
-        <strong>{title}</strong>
+      <div className="topbar__left">
+        <button
+          type="button"
+          className="menu-toggle"
+          aria-label={t('Mở menu', 'Open menu')}
+          onClick={onOpenMobileMenu}
+        >
+          <IconMenu size={18} />
+        </button>
+        <h1 className="topbar__title">{title}</h1>
       </div>
+
       <div className="topbar__right">
+        {showAIButton && (
+          <button
+            type="button"
+            className="topbar-ai-btn"
+            onClick={onOpenAI}
+            aria-label={t('Mở Trợ lý AI', 'Open AI Assistant')}
+            title="Ctrl + K"
+          >
+            <IconSparkles size={14} />
+            <span>{t('Trợ lý AI', 'AI')}</span>
+            <kbd>Ctrl K</kbd>
+          </button>
+        )}
         <button
           type="button"
           className="topbar-pill"
           onClick={toggleLang}
-          aria-label={t('Đổi ngôn ngữ sang Tiếng Anh', 'Switch language to Vietnamese')}
-          title={t('Chuyển ngôn ngữ Việt / Anh', 'Switch language VI / EN')}
+          aria-label={t('Đổi ngôn ngữ', 'Switch language')}
         >
           {lang === 'vi' ? 'VI' : 'EN'}
         </button>
@@ -54,25 +70,17 @@ export function Topbar({
           onClick={toggleTheme}
           aria-label={
             theme === 'light'
-              ? t('Chuyển sang giao diện tối', 'Switch to dark mode')
-              : t('Chuyển sang giao diện sáng', 'Switch to light mode')
+              ? t('Chế độ tối', 'Dark mode')
+              : t('Chế độ sáng', 'Light mode')
           }
-          title={theme === 'light' ? t('Chế độ tối', 'Dark mode') : t('Chế độ sáng', 'Light mode')}
         >
-          {theme === 'light' ? '☾' : '☀'}
+          {theme === 'light' ? <IconMoon size={14} /> : <IconSun size={14} />}
         </button>
         {showSignOut && (
           <Button type="button" variant="quiet" onClick={onLogout}>
             {t('Đăng xuất', 'Sign out')}
           </Button>
         )}
-        <span className="topbar-date">
-          {new Date().toLocaleDateString(locale, {
-            weekday: 'short',
-            day: 'numeric',
-            month: 'short',
-          })}
-        </span>
         <span className="avatar avatar--small">{initials(user.email)}</span>
       </div>
     </header>

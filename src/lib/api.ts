@@ -2,6 +2,9 @@ import type {
   Action,
   ActionPriority,
   ActionStatus,
+  AgentChatResponse,
+  AgentReceiptItem,
+  AgentUndoRecord,
   AIClarification,
   AIFeasibility,
   AIProposal,
@@ -28,6 +31,9 @@ export type {
   Action,
   ActionPriority,
   ActionStatus,
+  AgentChatResponse,
+  AgentReceiptItem,
+  AgentUndoRecord,
   AIClarification,
   AIFeasibility,
   AIProposal,
@@ -398,6 +404,21 @@ export const api = {
       '/api/ai/smart-schedule/apply',
       body,
     ),
+  agentChat: (body: {
+    message: string;
+    originalPrompt?: string;
+    answers?: Record<string, string>;
+    intentHint?: 'SCHEDULE_ADJUST' | 'GOAL_PLAN';
+    lang?: 'vi' | 'en';
+    today?: string;
+  }) => post<AgentChatResponse>('/api/ai/agent/chat', body),
+  agentExecute: (body: { operations: unknown[]; lang?: 'vi' | 'en' }) =>
+    post<{ summary: string; items: AgentReceiptItem[]; undo: AgentUndoRecord }>(
+      '/api/ai/agent/execute',
+      body,
+    ),
+  agentUndo: (undo: AgentUndoRecord) =>
+    post<{ reverted: number }>('/api/ai/agent/undo', { undo }),
 
   // Planning
   createDailyPlan: (date: string) =>

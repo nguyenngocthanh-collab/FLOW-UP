@@ -4,27 +4,30 @@
 }
 
 .today-hero {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 20px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 16px;
   align-items: center;
-  padding: 22px 24px;
-  border-radius: 16px;
+  padding: 18px 22px;
+  border-radius: 14px;
   background: var(--surface);
   border: 1px solid var(--line);
   box-shadow: var(--shadow-sm);
 }
 
-.today-hero__main h2 {
-  font-size: 22px;
-  margin: 4px 0 6px;
-  color: var(--ink);
+.today-hero__main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
 }
 
-.today-hero__main p {
+.today-hero__main h2 {
+  font-size: 20px;
   margin: 0;
-  font-size: 13px;
-  color: var(--muted);
+  color: var(--ink);
+  letter-spacing: -0.02em;
 }
 
 .today-hero__actions {
@@ -36,12 +39,19 @@
 .today-capacity-pill {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 12px;
+  gap: 7px;
+  padding: 5px 11px;
   border-radius: 999px;
   font-size: 11px;
-  font-weight: 700;
-  margin-top: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.today-capacity-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
 }
 
 .today-capacity-pill--healthy {
@@ -97,8 +107,8 @@
 }
 
 .today-stat {
-  padding: 16px 18px;
-  border-radius: 14px;
+  padding: 14px 16px;
+  border-radius: 12px;
   background: var(--surface);
   border: 1px solid var(--line);
   box-shadow: var(--shadow-sm);
@@ -107,22 +117,16 @@
 }
 
 .today-stat__label {
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.1em;
+  font-size: 12px;
+  font-weight: 500;
   color: var(--muted);
-  text-transform: uppercase;
 }
 
 .today-stat strong {
-  font-size: 26px;
+  font-size: 24px;
   color: var(--ink);
   line-height: 1.15;
-}
-
-.today-stat small {
-  font-size: 11px;
-  color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .today-stat--warn strong {

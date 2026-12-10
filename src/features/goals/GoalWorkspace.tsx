@@ -7,6 +7,7 @@ import {
   type FormEvent,
   type ReactNode,
 } from 'react';
+import { IconPlus, IconSparkles } from '../../components/ui/Icons';
 import { Modal } from '../../components/ui/Modal';
 import { formatDateLabel } from '../../lib/format';
 import { translateRecurrence, translateStatus, useI18n } from '../../lib/i18n';
@@ -1198,7 +1199,7 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
                 </MenuItem>
                 {p.onBreakdownWithAI && (
                   <MenuItem close={close} onClick={() => p.onBreakdownWithAI?.(g.title)}>
-                    ✦ {t('Nhờ AI rã kế hoạch', 'Break down with AI')}
+                    {t('Lên kế hoạch cùng AI', 'Plan with AI')}
                   </MenuItem>
                 )}
                 <div className="gw-menu-divider" />
@@ -1270,19 +1271,14 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
               gMilestones.length === 0 &&
               gDirectActions.length === 0 && (
                 <div className="gw-muted-note" style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', justifyContent: 'space-between' }}>
-                  <span>
-                    {t(
-                      'Mục tiêu này mới dừng ở dự định — chưa có bước hành động thực tế nào.',
-                      'This Goal is still an intention — no projects or concrete actions yet.',
-                    )}
-                  </span>
+                  <span>{t('Chưa có công việc', 'No tasks yet')}</span>
                   <div style={{ display: 'flex', gap: 6 }}>
                     <button type="button" className="gw-chip-btn" onClick={() => p.onOpenCreateAction({ goalId: g.id })}>
-                      + {t('Thêm việc đầu tiên', 'First action')}
+                      + {t('Thêm việc', 'Add task')}
                     </button>
                     {p.onBreakdownWithAI && (
                       <button type="button" className="gw-chip-btn" onClick={() => p.onBreakdownWithAI?.(g.title)}>
-                        ✦ {t('Nhờ AI rã việc', 'AI breakdown')}
+                        <IconSparkles size={12} /> {t('Lên kế hoạch AI', 'Plan with AI')}
                       </button>
                     )}
                   </div>
@@ -1317,25 +1313,15 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
       : {};
 
   return (
-    <main className="goal-workspace">
+    <div className="goal-workspace">
       <header className="gw-topbar">
-        <div className="gw-heading">
-          <h1>{t('Cây Mục tiêu & Dự án', 'Goals & Projects')}</h1>
-          <p>
-            {t(
-              'Kéo thả để sắp xếp linh hoạt giữa Mục tiêu lớn, Dự án độc lập, Cột mốc kiểm chứng và Công việc lẻ.',
-              'Organize big outcomes, independent projects, verifiable milestones, and standalone actions with drag-and-drop.',
-            )}
-          </p>
-        </div>
-
-        <div className="gw-toolbar">
+        <div className="gw-toolbar" style={{ width: '100%', justifyContent: 'space-between' }}>
           <div className="gw-search-box">
             <input
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder={t('Tìm mục tiêu, dự án, công việc…', 'Search goals, projects, actions…')}
+              placeholder={t('Tìm kiếm…', 'Search…')}
               aria-label={t('Tìm trong không gian', 'Search workspace')}
             />
           </div>
@@ -1348,7 +1334,7 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
               aria-expanded={createMenuOpen}
               onClick={() => setCreateMenuOpen((o) => !o)}
             >
-              ＋ {t('Tạo mới', 'Create')}
+              <IconPlus size={14} /> {t('Tạo mới', 'Create')}
             </button>
             <Popover
               open={createMenuOpen}
@@ -1362,8 +1348,7 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
                   p.onOpenCreateGoal();
                 }}
               >
-                <strong>◎ {t('Mục tiêu (Goal)', 'Goal')}</strong>
-                <small>{t('Đích đến dài hạn hoặc kết quả quan trọng', 'A meaningful future outcome or life state')}</small>
+                <strong>{t('Mục tiêu', 'Goal')}</strong>
               </button>
               <button
                 type="button"
@@ -1372,8 +1357,7 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
                   p.onOpenCreateProject(contextParent);
                 }}
               >
-                <strong>▦ {t('Dự án (Project)', 'Project')}</strong>
-                <small>{t('Gói bàn giao có hạn chót (thuộc Mục tiêu hoặc Độc lập)', 'A bounded deliverable (with or without a Goal)')}</small>
+                <strong>{t('Dự án', 'Project')}</strong>
               </button>
               <button
                 type="button"
@@ -1382,8 +1366,7 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
                   p.onOpenCreateAction(contextParent);
                 }}
               >
-                <strong>✓ {t('Hành động / Công việc', 'Action')}</strong>
-                <small>{t('Bước thực thi, thói quen lặp lại hoặc việc đột xuất', 'Executable step, recurring habit, or standalone task')}</small>
+                <strong>{t('Công việc', 'Action')}</strong>
               </button>
               <button
                 type="button"
@@ -1393,8 +1376,7 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
                   p.onOpenCreateMilestone(contextParent);
                 }}
               >
-                <strong>◇ {t('Cột mốc (Milestone)', 'Milestone')}</strong>
-                <small>{t('Điểm kiểm chứng hoàn thành trong Mục tiêu hoặc Dự án', 'Verifiable checkpoint inside a Goal or Project')}</small>
+                <strong>{t('Cột mốc', 'Milestone')}</strong>
               </button>
             </Popover>
           </div>
@@ -1540,10 +1522,7 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
                   {...dropProps({ kind: 'independent-projects' })}
                 >
                   <div className="gw-zone-head">
-                    <div>
-                      <h3>{t('Dự án độc lập', 'Independent Projects')}</h3>
-                      <small>{t('Các đầu việc bàn giao ngắn hạn không cần gắn vào Mục tiêu lớn (VD: ôn thi, sự kiện)', 'Concrete deliverables without a Goal (e.g. exams, short-term sprints)')}</small>
-                    </div>
+                    <h3>{t('Dự án độc lập', 'Independent Projects')}</h3>
                     <button
                       type="button"
                       className="gw-chip-btn"
@@ -1558,7 +1537,7 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
                     </div>
                   ) : (
                     <p className="gw-muted-note">
-                      {t('Chưa có dự án độc lập nào. Tạo mới hoặc kéo một Dự án vào đây để tách khỏi Mục tiêu.', 'No independent projects. Create one above or drag a Project here to detach it from its Goal.')}
+                      {t('Chưa có dự án độc lập.', 'No independent projects.')}
                     </p>
                   )}
                 </section>
@@ -1570,10 +1549,7 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
                   {...dropProps({ kind: 'standalone' })}
                 >
                   <div className="gw-zone-head">
-                    <div>
-                      <h3>{t('Công việc lẻ & Đột xuất', 'Standalone Actions')}</h3>
-                      <small>{t('Việc lặt vặt, lịch họp phát sinh hoặc nhiệm vụ đơn lẻ không thuộc Dự án hay Mục tiêu', 'Errands, sudden obligations, and quick tasks without a Project or Goal')}</small>
-                    </div>
+                    <h3>{t('Công việc lẻ', 'Standalone Actions')}</h3>
                     <span className="gw-zone-count">{standaloneActions.length}</span>
                   </div>
                   <form
@@ -1987,6 +1963,6 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
           </button>
         </div>
       )}
-    </main>
+    </div>
   );
 }

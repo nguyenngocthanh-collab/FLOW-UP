@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { Button } from '../../components/ui/Button';
 import { Field } from '../../components/ui/Field';
+import { IconMoon, IconSparkles, IconSun } from '../../components/ui/Icons';
 import type { Notice } from '../../hooks/useNotice';
 import { api, saveToken } from '../../lib/api';
 import { messageOf } from '../../lib/format';
@@ -103,32 +104,15 @@ export function AuthScreen({ onAuthenticated, notify }: AuthScreenProps) {
           <span>flow-up</span>
         </div>
         <div className="auth-art__copy">
-          <span className="eyebrow">
-            {t('TỪ MÔNG LUNG ĐẾN RÕ RÀNG', 'FROM CLARITY TO MOMENTUM')}
-          </span>
           <h1>
             {t('Biết rõ hôm nay cần làm gì.', 'Know what matters today.')}
           </h1>
           <p>
             {t(
-              'Kết nối mục tiêu lớn, dự án thực tế, lịch trình thông minh và động cơ chống quá tải trong một hệ thống duy nhất.',
-              'Bring your goals, projects, smart calendar, and burnout guard together in one calm workspace.',
+              'Mục tiêu, lịch trình và trợ lý AI gọn gàng trong một không gian duy nhất.',
+              'Goals, schedule, and AI planning in one calm workspace.',
             )}
           </p>
-        </div>
-        <div className="auth-art__pillars">
-          <div>
-            <span>◉</span>
-            <span>{t('Màn hình Hôm nay tập trung: việc ưu tiên, lịch trong ngày & hoàn thành 1 chạm', 'Today Focus: prioritized tasks, daily schedule & 1-click completion')}</span>
-          </div>
-          <div>
-            <span>✦</span>
-            <span>{t('Trợ lý AI có cấu trúc: bảng hỏi thích ứng & cân bằng tải chống kiệt sức', 'Structured AI Planner: adaptive intake & mathematical burnout guard')}</span>
-          </div>
-          <div>
-            <span>⊞</span>
-            <span>{t('Kho Widget mở: Pomodoro, Ma trận ưu tiên, Biểu đồ tiến độ & Công cụ tính toán', 'Modular Widgets: Pomodoro, Eisenhower matrix, progress charts & pace tools')}</span>
-          </div>
         </div>
         <div className="auth-art__orbit auth-art__orbit--one" />
         <div className="auth-art__orbit auth-art__orbit--two" />
@@ -137,29 +121,28 @@ export function AuthScreen({ onAuthenticated, notify }: AuthScreenProps) {
       <section className="auth-panel">
         <div className="auth-panel__top">
           <button type="button" className="topbar-pill" onClick={toggleLang}>
-            {lang === 'vi' ? 'VI · Tiếng Việt' : 'EN · English'}
+            {lang === 'vi' ? 'VI' : 'EN'}
           </button>
-          <button type="button" className="topbar-pill" onClick={toggleTheme}>
-            {theme === 'light' ? '☾' : '☀'}
+          <button
+            type="button"
+            className="topbar-pill topbar-pill--icon"
+            onClick={toggleTheme}
+            aria-label={t('Đổi giao diện', 'Toggle theme')}
+          >
+            {theme === 'light' ? <IconMoon size={15} /> : <IconSun size={15} />}
           </button>
         </div>
 
         <div className="auth-panel__inner">
-          <span className="eyebrow">{t('KHÔNG GIAN CÁ NHÂN', 'YOUR PERSONAL WORKSPACE')}</span>
           <h2>
             {mode === 'login'
-              ? t('Chào mừng trở lại', 'Welcome back')
-              : t('Tạo tài khoản mới', 'Create your account')}
+              ? t('Đăng nhập', 'Sign in')
+              : t('Tạo tài khoản', 'Create account')}
           </h2>
-          <p className="muted">
-            {mode === 'login'
-              ? t('Đăng nhập để tiếp tục nhịp độ mục tiêu của bạn.', 'Sign in to continue your momentum.')
-              : t('Bắt đầu biến dự định thành kế hoạch rõ ràng.', 'Start turning your intentions into progress.')}
-          </p>
 
           <form onSubmit={submit} className="form-stack">
             <Field
-              label={t('Địa chỉ email', 'Email address')}
+              label={t('Email', 'Email')}
               type="email"
               autoComplete="email"
               placeholder="ban@example.com"
@@ -187,28 +170,22 @@ export function AuthScreen({ onAuthenticated, notify }: AuthScreenProps) {
           </form>
 
           <div className="auth-demo-box">
-            <strong>{t('Trải nghiệm ngay không cần nhập liệu', 'Instant demo experience')}</strong>
-            <p>
-              {t(
-                'Tự động mở một Không gian mẫu tiếng Việt đầy đủ Mục tiêu, Dự án, Lịch hôm nay, KPI và cảnh báo quá tải.',
-                'Opens a pre-populated sample workspace with Goals, Projects, today’s schedule, KPIs, and load analysis.',
-              )}
-            </p>
             <Button
               type="button"
               variant="secondary"
               disabled={busy || demoBusy}
               onClick={() => void enterDemoMode()}
             >
+              <IconSparkles size={14} />{' '}
               {demoBusy
-                ? t('Đang chuẩn bị dữ liệu mẫu…', 'Preparing sample workspace…')
-                : t('✦ Dùng thử nhanh (Dữ liệu mẫu)', '✦ Try quick demo (Sample data)')}
+                ? t('Đang tạo dữ liệu mẫu…', 'Preparing sample workspace…')
+                : t('Dùng thử nhanh (Dữ liệu mẫu)', 'Try quick demo')}
             </Button>
           </div>
 
           <p className="auth-switch">
             {mode === 'login'
-              ? t('Chưa có tài khoản FLOW-UP?', 'New to FLOW-UP?')
+              ? t('Chưa có tài khoản?', 'New to FLOW-UP?')
               : t('Đã có tài khoản?', 'Already have an account?')}{' '}
             <button
               type="button"
@@ -218,15 +195,9 @@ export function AuthScreen({ onAuthenticated, notify }: AuthScreenProps) {
               }}
             >
               {mode === 'login'
-                ? t('Tạo tài khoản ngay', 'Create an account')
+                ? t('Đăng ký', 'Create an account')
                 : t('Đăng nhập', 'Sign in')}
             </button>
-          </p>
-          <p className="auth-footnote">
-            {t(
-              'Phiên làm việc được lưu cục bộ trong tab trình duyệt và tự động xóa khi đăng xuất.',
-              'Your session stays in this browser tab and is cleared when you sign out.',
-            )}
           </p>
         </div>
       </section>

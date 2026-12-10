@@ -2,6 +2,15 @@ import { NAV_ITEMS, type Page } from '../../app/navigation';
 import { initials } from '../../lib/format';
 import { useI18n } from '../../lib/i18n';
 import type { UserContext, Workspace } from '../../types/domain';
+import {
+  IconCalendar,
+  IconChart,
+  IconGrid,
+  IconLogOut,
+  IconTarget,
+  IconToday,
+  IconWorkspace,
+} from '../ui/Icons';
 import './layout.css';
 
 interface SidebarProps {
@@ -14,6 +23,21 @@ interface SidebarProps {
   mobileOpen: boolean;
   closeMobile: () => void;
   onManageWorkspaces: () => void;
+}
+
+function NavIcon({ id }: { id: Exclude<Page, 'workspaces'> }) {
+  switch (id) {
+    case 'home':
+      return <IconToday size={16} />;
+    case 'goals':
+      return <IconTarget size={16} />;
+    case 'planning':
+      return <IconCalendar size={16} />;
+    case 'review':
+      return <IconChart size={16} />;
+    case 'widgets':
+      return <IconGrid size={16} />;
+  }
 }
 
 export function Sidebar({
@@ -36,25 +60,24 @@ export function Sidebar({
           <span className="brand__mark">f</span>
           <span>flow-up</span>
         </div>
+
         <button
           type="button"
           className="workspace-switch"
           aria-label={t('Quản lý không gian', 'Manage workspaces')}
-          title={t('Chuyển hoặc quản lý không gian làm việc', 'Switch or manage workspaces')}
           onClick={() => {
             onManageWorkspaces();
             closeMobile();
           }}
         >
-          <span className="workspace-switch__icon">⌂</span>
-          <span>
-            <small>{t('KHÔNG GIAN · CHUYỂN', 'WORKSPACE · SWITCH')}</small>
-            <strong>{workspace?.name ?? t('Không gian của bạn', 'Your workspace')}</strong>
+          <span className="workspace-switch__icon">
+            <IconWorkspace size={15} />
           </span>
+          <strong>{workspace?.name ?? t('Không gian', 'Workspace')}</strong>
           <span className="workspace-switch__chevron">⌄</span>
         </button>
+
         <nav className="nav-list" aria-label={t('Điều hướng chính', 'Main navigation')}>
-          <span className="nav-label">{t('ĐIỀU HƯỚNG', 'NAVIGATION')}</span>
           {NAV_ITEMS.map((item) => (
             <button
               key={item.id}
@@ -65,39 +88,31 @@ export function Sidebar({
                 closeMobile();
               }}
             >
-              <span className="nav-item__icon">{item.icon}</span>
+              <span className="nav-item__icon">
+                <NavIcon id={item.id} />
+              </span>
               <span>{lang === 'vi' ? item.labelVi : item.labelEn}</span>
               {item.id === 'home' && todayPendingCount > 0 ? (
                 <span className="nav-item__badge">{todayPendingCount}</span>
-              ) : page === item.id ? (
-                <span className="nav-item__active-dot" />
               ) : null}
             </button>
           ))}
         </nav>
+
         <div className="sidebar__bottom">
-          <div className="sidebar-tip">
-            <span>✦</span>
-            <strong>{t('Nhịp độ bền vững', 'Sustainable pace')}</strong>
-            <p>
-              {t(
-                'Mục tiêu lớn luôn bắt đầu từ 1 hành động rõ ràng hôm nay.',
-                'Big outcomes start from one clear action today.',
-              )}
-            </p>
-          </div>
           <button
             type="button"
             className="profile-button"
             onClick={onLogout}
-            title={t('Đăng xuất khỏi tài khoản', 'Sign out')}
+            title={t('Đăng xuất', 'Sign out')}
           >
             <span className="avatar">{initials(user.email)}</span>
             <span className="profile-button__info">
-              <strong>{user.email ?? t('Tài khoản của bạn', 'Your account')}</strong>
-              <small>{t('Đăng xuất', 'Sign out')}</small>
+              <strong>{user.email ?? t('Tài khoản', 'Account')}</strong>
             </span>
-            <span className="profile-button__menu">↗</span>
+            <span className="profile-button__menu">
+              <IconLogOut size={14} />
+            </span>
           </button>
         </div>
       </aside>

@@ -1,5 +1,6 @@
 import { Button } from '../../components/ui/Button';
 import { Field } from '../../components/ui/Field';
+import { IconPlus, IconSparkles, IconWorkspace } from '../../components/ui/Icons';
 import { Modal } from '../../components/ui/Modal';
 import { formatDateLabel } from '../../lib/format';
 import { useI18n } from '../../lib/i18n';
@@ -62,17 +63,11 @@ export function WorkspaceManager({
               void onCreateWorkspace();
             }}
           >
-            <p className="muted">
-              {t(
-                'Tách riêng mục tiêu cá nhân, dự án khởi nghiệp hoặc việc học tập vào không gian độc lập.',
-                'Keep personal goals, a team initiative, or a side project in its own space.',
-              )}
-            </p>
             <Field
               label={t('Tên không gian', 'Workspace name')}
               value={workspaceName}
               maxLength={80}
-              placeholder={t('VD: Khởi nghiệp 2026, Mục tiêu cá nhân', 'For example, Personal goals')}
+              placeholder={t('VD: Khởi nghiệp 2026', 'e.g. Personal goals')}
               autoFocus
               onChange={(event) => setWorkspaceName(event.target.value)}
             />
@@ -122,10 +117,10 @@ export function WorkspaceManager({
             disabled={workspaceBusy}
             onClick={() => void onCreateDemoWorkspace()}
           >
-            ✦ {t('Tạo không gian mẫu', 'Create sample workspace')}
+            <IconSparkles size={14} /> {t('Không gian mẫu', 'Sample workspace')}
           </Button>
           <Button type="button" onClick={() => setShowCreateWorkspace(true)}>
-            ＋ {t('Tạo không gian trống', 'Create workspace')}
+            <IconPlus size={14} /> {t('Tạo mới', 'New workspace')}
           </Button>
         </div>
       </div>
@@ -134,7 +129,9 @@ export function WorkspaceManager({
         <div className="workspace-manager__grid">
           {filteredWorkspaces.map((item) => (
             <article className="workspace-manager__item" key={item.id}>
-              <span className="workspace-manager__mark">⌂</span>
+              <span className="workspace-manager__mark">
+                <IconWorkspace size={16} />
+              </span>
               <div className="workspace-manager__details">
                 <h3>{item.name}</h3>
                 <p>
@@ -176,21 +173,15 @@ export function WorkspaceManager({
         </div>
       ) : (
         <div className="workspace-manager__empty">
-          <span>⌂</span>
-          <h3>{t('Khởi đầu gọn gàng', 'A clean start')}</h3>
-          <p>
-            {t(
-              'Tạo một Không gian trống để tự thiết lập, hoặc khởi tạo ngay Không gian mẫu đầy đủ Mục tiêu, Lịch và KPI để trải nghiệm.',
-              'Create a blank workspace, or spin up a sample workspace with realistic Goals, Schedules, and KPIs.',
-            )}
-          </p>
+          <IconWorkspace size={24} />
+          <h3>{t('Chưa có không gian nào', 'No workspaces yet')}</h3>
           <div className="heading-actions" style={{ justifyContent: 'center' }}>
             <Button
               type="button"
               disabled={workspaceBusy}
               onClick={() => void onCreateDemoWorkspace()}
             >
-              ✦ {t('Khởi tạo Không gian mẫu ngay', 'Create sample workspace')}
+              <IconSparkles size={14} /> {t('Tạo không gian mẫu', 'Sample workspace')}
             </Button>
             <Button
               type="button"
@@ -198,7 +189,7 @@ export function WorkspaceManager({
               disabled={workspaceBusy}
               onClick={() => setShowCreateWorkspace(true)}
             >
-              ＋ {t('Tạo không gian trống', 'Create your first workspace')}
+              <IconPlus size={14} /> {t('Tạo mới', 'New workspace')}
             </Button>
           </div>
         </div>

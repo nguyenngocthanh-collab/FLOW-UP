@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { Button } from '../../components/ui/Button';
+import { IconSparkles } from '../../components/ui/Icons';
 import { api } from '../../lib/api';
 import { translateStatus, useI18n } from '../../lib/i18n';
 import type { Action, ActionStatus, Goal, Project, Schedule } from '../../types/domain';
@@ -372,7 +373,7 @@ export function PlanningCalendar({
         <div className="calendar-toolbar__controls">
           {onOpenSmartSchedule && (
             <Button type="button" variant="secondary" onClick={onOpenSmartSchedule}>
-              ✦ {t('AI Xếp & Cân bằng lịch', 'AI Smart Schedule')}
+              <IconSparkles size={14} /> {t('Trợ lý AI', 'AI Assistant')}
             </Button>
           )}
           <button type="button" className="calendar-icon-button calendar-context-toggle" onClick={() => setContextOpen((open) => !open)} aria-pressed={!contextOpen} aria-label={contextOpen ? t('Thu gọn danh sách chưa xếp lịch', 'Collapse planning context') : t('Mở danh sách chưa xếp lịch', 'Expand planning context')} title={contextOpen ? t('Ẩn danh sách việc chờ', 'Hide planning context') : t('Hiện danh sách việc chờ', 'Show planning context')}>{contextOpen ? '⇥' : '⇤'}</button>
@@ -440,7 +441,7 @@ export function PlanningCalendar({
       </>}
     </section>
     <aside className="calendar-context" aria-label={t('Danh sách việc chưa xếp lịch', 'Planning context')} hidden={!contextOpen}>
-      <div className="calendar-context__heading"><div><span className="eyebrow">{t('CHỜ XẾP LỊCH', 'PLANNING CONTEXT')}</span><h2>{t('Công việc chưa có lịch', 'Unscheduled Actions')}</h2></div><span className="calendar-context__count">{unscheduled.length}</span></div>
+      <div className="calendar-context__heading"><div><h2>{t('Chưa xếp lịch', 'Unscheduled')}</h2></div><span className="calendar-context__count">{unscheduled.length}</span></div>
       {!actionsLoaded && !actionsLoadError && <p className="empty-line">{t('Đang tải công việc…', 'Loading Actions…')}</p>}
       {actionsLoadError && <div className="inline-error" role="alert">{t('Không tải được công việc.', 'Actions unavailable.')} <button type="button" className="text-link" onClick={onRefreshActions}>{t('Thử lại', 'Retry')}</button></div>}
       {actionsLoaded && !actionsLoadError && (unscheduled.length ? <ul className="calendar-context__list">{unscheduled.map((action) => <li key={action.id}>

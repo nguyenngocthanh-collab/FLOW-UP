@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button } from '../../components/ui/Button';
+import { IconGrid, IconPlus } from '../../components/ui/Icons';
 import { Modal } from '../../components/ui/Modal';
 import { useI18n } from '../../lib/i18n';
 import type { Action, Goal, Milestone, Project, Schedule, Workspace } from '../../types/domain';
@@ -161,40 +162,31 @@ export function WidgetsHub({
   return (
     <div className="widgets-hub">
       <div className="widgets-toolbar">
-        <div>
-          <span className="muted" style={{ fontSize: 12 }}>
-            {t(
-              `Đang bật ${placed.length} / ${WIDGET_REGISTRY.length} widget · Kiến trúc Registry mở sẵn sàng cài thêm tiện ích mới`,
-              `${placed.length} / ${WIDGET_REGISTRY.length} widgets active · Open plugin registry ready for future modules`,
-            )}
-          </span>
-        </div>
+        <span className="muted" style={{ fontSize: 12 }}>
+          {placed.length} / {WIDGET_REGISTRY.length} widget
+        </span>
         <div className="heading-actions">
           <Button type="button" onClick={() => setGalleryOpen(true)}>
-            ＋ {t('Mở Kho Widget', 'Widget Catalog')}
+            <IconPlus size={14} /> {t('Kho Widget', 'Widget Catalog')}
           </Button>
           <Button
             type="button"
             variant="secondary"
             onClick={() => setPlaced(DEFAULT_PLACED_WIDGETS)}
           >
-            {t('Khôi phục mặc định', 'Reset layout')}
+            {t('Mặc định', 'Reset')}
           </Button>
         </div>
       </div>
 
       {placed.length === 0 ? (
         <section className="panel empty-state">
-          <span className="empty-state__icon">⊞</span>
-          <h3>{t('Bảng Widget đang trống', 'Your Widget board is empty')}</h3>
-          <p>
-            {t(
-              'Mở Kho Widget để thêm Pomodoro, Ma trận ưu tiên, Bộ đo tải chống kiệt sức hoặc Máy tính tốc độ mục tiêu.',
-              'Open the Widget Catalog to add Pomodoro, Eisenhower Matrix, Burnout Meter, or Pace Calculator.',
-            )}
-          </p>
+          <span className="empty-state__icon">
+            <IconGrid size={20} />
+          </span>
+          <h3>{t('Chưa có widget nào', 'No widgets placed')}</h3>
           <Button type="button" onClick={() => setGalleryOpen(true)}>
-            ＋ {t('Thêm Widget đầu tiên', 'Add your first widget')}
+            <IconPlus size={14} /> {t('Mở Kho Widget', 'Widget Catalog')}
           </Button>
         </section>
       ) : (
@@ -203,6 +195,7 @@ export function WidgetsHub({
             const def = registryMap.get(item.widgetId);
             if (!def) return null;
             const WidgetComp = def.component;
+            const Icon = def.icon;
             return (
               <article
                 key={item.widgetId}
@@ -210,11 +203,10 @@ export function WidgetsHub({
               >
                 <header className="widget-card__head">
                   <div className="widget-card__title">
-                    <span className="widget-card__icon">{def.icon}</span>
-                    <div>
-                      <strong>{lang === 'vi' ? def.titleVi : def.titleEn}</strong>
-                      <small>{lang === 'vi' ? def.descVi : def.descEn}</small>
-                    </div>
+                    <span className="widget-card__icon">
+                      <Icon size={15} />
+                    </span>
+                    <strong>{lang === 'vi' ? def.titleVi : def.titleEn}</strong>
                   </div>
                   <div className="widget-card__controls">
                     <button
@@ -281,10 +273,13 @@ export function WidgetsHub({
             <div className="widget-gallery__list">
               {catalogItems.map((w) => {
                 const active = placedIds.has(w.id);
+                const Icon = w.icon;
                 return (
                   <div key={w.id} className="widget-gallery__item">
                     <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-                      <span className="widget-card__icon">{w.icon}</span>
+                      <span className="widget-card__icon">
+                        <Icon size={15} />
+                      </span>
                       <div>
                         <strong>{lang === 'vi' ? w.titleVi : w.titleEn}</strong>
                         <p>{lang === 'vi' ? w.descVi : w.descEn}</p>
@@ -292,11 +287,11 @@ export function WidgetsHub({
                     </div>
                     {active ? (
                       <Button type="button" variant="secondary" onClick={() => removeWidget(w.id)}>
-                        {t('Gỡ bỏ', 'Remove')}
+                        {t('Gỡ', 'Remove')}
                       </Button>
                     ) : (
                       <Button type="button" onClick={() => addWidget(w.id)}>
-                        ＋ {t('Thêm', 'Add')}
+                        <IconPlus size={14} /> {t('Thêm', 'Add')}
                       </Button>
                     )}
                   </div>
