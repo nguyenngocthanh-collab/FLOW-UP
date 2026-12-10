@@ -1,5 +1,13 @@
 {
   "skills": {
+    "brainstorming": {
+      "commit": "22f0b463e7a5e579904dd6211a520321035526f7",
+      "computedHash": "a7424777b7f81e3eb9b4556d29fe233553736d8255780d3e1feea190fef61fef",
+      "installMode": "copy",
+      "skillPath": "skills/brainstorming/SKILL.md",
+      "source": "obra/superpowers",
+      "sourceType": "github"
+    },
     "market-research": {
       "commit": "4adeee6732a12d1540f49a4d50a38ce8c97f9a53",
       "computedHash": "a4aaf0165e60548c2a6d845efc39fc2b2373bb16e8cf47feb4b5405a0e4e6722",
