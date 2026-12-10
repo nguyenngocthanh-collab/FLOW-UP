@@ -225,3 +225,59 @@ export interface AIProposal {
     }[];
   };
 }
+
+export interface DailyLoadMetrics {
+  date: string;
+  scheduledMinutes: number;
+  dueUnscheduledMinutes: number;
+  totalLoadMinutes: number;
+  capacityMinutes: number;
+  loadRatio: number;
+  longestStreakMinutes: number;
+  riskLevel: 'HEALTHY' | 'TIGHT' | 'OVERLOADED';
+}
+
+export interface ProposedScheduleSlot {
+  id: string;
+  actionId: string;
+  actionTitle: string;
+  priority: string;
+  date: string;
+  startAt: string;
+  endAt: string;
+  durationMinutes: number;
+  reason: string;
+}
+
+export interface RescheduleSuggestion {
+  id: string;
+  kind: 'MOVE_SCHEDULE' | 'SHIFT_DUE_DATE';
+  actionId: string;
+  actionTitle: string;
+  scheduleId?: string;
+  fromDate: string;
+  toDate: string;
+  proposedStartAt?: string;
+  proposedEndAt?: string;
+  reason: string;
+}
+
+export interface SmartScheduleAnalysis {
+  generatedAt: string;
+  settings: {
+    dailyCapacityMinutes: number;
+    workStartHour: number;
+    workEndHour: number;
+    maxContinuousMinutes: number;
+    bufferMinutes: number;
+  };
+  dailyLoads: DailyLoadMetrics[];
+  burnoutScore: number;
+  burnoutLevel: 'LOW' | 'MODERATE' | 'HIGH';
+  overdueCount: number;
+  unscheduledCount: number;
+  warnings: string[];
+  advice: string[];
+  proposedSchedules: ProposedScheduleSlot[];
+  rescheduleSuggestions: RescheduleSuggestion[];
+}

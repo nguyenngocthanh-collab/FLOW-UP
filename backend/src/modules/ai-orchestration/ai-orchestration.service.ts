@@ -166,7 +166,7 @@ export class AIOrchestrationService {
 
     let result: AIProposalApplicationResult;
     try {
-      result = await this.domainApplier.applyApprovedProposal(user.userId, current, selection);
+      result = await this.domainApplier.applyApprovedProposal(user.userId, current, selection, user.workspaceId);
     } catch (error) {
       await this.saveProposal({ ...current, status: previouslyApplied.size ? "PARTIALLY_APPROVED" : "FAILED", updatedAt: this.rules.now() }, "APPLYING");
       throw new AIOrchestrationError("AI_PROPOSAL_APPLICATION_FAILED", "Applying approved proposal failed.", error);

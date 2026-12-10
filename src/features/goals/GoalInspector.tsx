@@ -1,5 +1,6 @@
 import { type FormEvent, type ReactNode } from 'react';
 import { formatDateLabel } from '../../lib/format';
+import { translateStatus, useI18n } from '../../lib/i18n';
 import type {
   Action,
   ActionPriority,
@@ -25,36 +26,10 @@ export interface FieldBinding {
   dirty: boolean;
 }
 
-const GOAL_TIERS: { id: GoalPriorityTier; label: string }[] = [
-  { id: 'TIER_1', label: 'Tier 1 — Primary focus' },
-  { id: 'TIER_2', label: 'Tier 2 — Secondary focus' },
-  { id: 'MAINTENANCE', label: 'Maintenance' },
-  { id: 'ON_HOLD', label: 'On hold' },
-  { id: 'SOMEDAY', label: 'Someday' },
-];
-
-const GOAL_STATUSES: { id: GoalStatus; label: string }[] = [
-  { id: 'ACTIVE', label: 'Active' },
-  { id: 'ON_HOLD', label: 'On hold' },
-  { id: 'COMPLETED', label: 'Completed' },
-  { id: 'CANCELLED', label: 'Cancelled' },
-];
-
-const PROJECT_STATUSES: { id: ProjectStatus; label: string }[] = [
-  { id: 'ACTIVE', label: 'Active' },
-  { id: 'ON_HOLD', label: 'On hold' },
-  { id: 'COMPLETED', label: 'Completed' },
-  { id: 'CANCELLED', label: 'Cancelled' },
-];
-
-const ACTION_PRIORITIES: { id: ActionPriority; label: string }[] = [
-  { id: 'LOW', label: 'Low' },
-  { id: 'MEDIUM', label: 'Medium' },
-  { id: 'HIGH', label: 'High' },
-  { id: 'URGENT', label: 'Urgent' },
-];
-
-const statusLabel = (v: string) => v.toLowerCase().replaceAll('_', ' ');
+const GOAL_TIER_IDS: GoalPriorityTier[] = ['TIER_1', 'TIER_2', 'MAINTENANCE', 'ON_HOLD', 'SOMEDAY'];
+const GOAL_STATUS_IDS: GoalStatus[] = ['ACTIVE', 'ON_HOLD', 'COMPLETED', 'CANCELLED'];
+const PROJECT_STATUS_IDS: ProjectStatus[] = ['ACTIVE', 'ON_HOLD', 'COMPLETED', 'CANCELLED'];
+const ACTION_PRIORITY_IDS: ActionPriority[] = ['LOW', 'MEDIUM', 'HIGH', 'URGENT'];
 
 function ProgressBar({ value }: { value: number }) {
   return (
@@ -79,10 +54,11 @@ function EditorFooter({
   onRevert: (k: string) => void;
   children?: ReactNode;
 }) {
+  const { t } = useI18n();
   return (
     <div className="gw-editor-footer">
       <span className={`gw-dirty ${b.dirty ? 'on' : ''}`}>
-        {b.dirty ? 'Unsaved changes' : 'All changes saved'}
+        {b.dirty ? t('Có thay đổi chưa lưu', 'Unsaved changes') : t('Đã lưu tất cả', 'All changes saved')}
       </span>
       <div className="gw-editor-actions">
         {children}
@@ -92,7 +68,7 @@ function EditorFooter({
           disabled={!b.dirty}
           onClick={() => onRevert(b.key)}
         >
-          Revert
+          {t('Hoàn tác', 'Revert')}
         </button>
         <button
           type="button"
@@ -100,7 +76,7 @@ function EditorFooter({
           disabled={!b.dirty || busy}
           onClick={() => onSave(b.key)}
         >
-          Save {label}
+          {t('Lưu', 'Save')} {label}
         </button>
       </div>
     </div>
@@ -175,87 +151,89 @@ export function GoalEditor(props: {
   onSave: (k: string) => void;
   onRevert: (k: string) => void;
 }) {
+  const { lang, t } = useI18n();
   const { goal, bind: b } = props;
   const doneActions = props.allGoalActions.filter((a) => a.status === 'COMPLETED').length;
   const doneMilestones = props.milestones.filter((m) => m.status === 'COMPLETED').length;
+  const progressFormula = String(props.progress?.goalProgress.calculationContext?.formula ?? '');
 
   return (
     <div className="gw-editor">
       <div className="gw-editor-head">
         <div>
-          <span className="gw-kind goal">Goal · Desired Outcome</span>
-          <h2>{b.get('title') || 'Untitled Goal'}</h2>
+          <span className="gw-kind goal">{t('Mục tiêu · Kết quả mong muốn', 'Goal · Desired Outcome')}</span>
+          <h2>{b.get('title') || t('Mục tiêu chưa đặt tên', 'Untitled Goal')}</h2>
         </div>
-        <span className="gw-status">{statusLabel(b.get('status'))}</span>
+        <span className="gw-status">{translateStatus(b.get('status'), lang)}</span>
       </div>
 
       <div className="gw-fields">
         <label>
-          Title
+          {t('Tiêu đề', 'Title')}
           <input
             value={b.get('title')}
             onChange={(e) => b.set('title', e.target.value)}
           />
         </label>
         <label>
-          Description
+          {t('Mô tả', 'Description')}
           <textarea
             rows={2}
             value={b.get('description')}
             onChange={(e) => b.set('description', e.target.value)}
-            placeholder="Why does this outcome matter?"
+            placeholder={t('Vì sao mục tiêu này quan trọng với bạn?', 'Why does this outcome matter?')}
           />
         </label>
         <label>
-          Success criteria
+          {t('Tiêu chí thành công', 'Success criteria')}
           <input
             value={b.get('successCriteria')}
             onChange={(e) => b.set('successCriteria', e.target.value)}
-            placeholder="How will you verify achievement?"
+            placeholder={t('Dấu hiệu kiểm chứng khi hoàn thành', 'How will you verify achievement?')}
           />
         </label>
         <div className="gw-field-grid">
           <label>
-            Priority tier
+            {t('Hạng ưu tiên', 'Priority tier')}
             <select
               value={b.get('priorityTier')}
               onChange={(e) => b.set('priorityTier', e.target.value)}
             >
-              {GOAL_TIERS.map((tier) => (
-                <option key={tier.id} value={tier.id}>
-                  {tier.label}
+              {GOAL_TIER_IDS.map((tier) => (
+                <option key={tier} value={tier}>
+                  {translateStatus(tier, lang)}
                 </option>
               ))}
             </select>
           </label>
           <label>
-            Time allocation %
+            {t('Phân bổ thời gian %', 'Time allocation %')}
             <input
               type="number"
               min={0}
               max={100}
               value={b.get('timeAllocationWeight')}
-              placeholder="e.g. 60"
+              placeholder="VD: 50"
               onChange={(e) => b.set('timeAllocationWeight', e.target.value)}
             />
           </label>
         </div>
         <div className="gw-field-grid">
           <label>
-            Status
+            {t('Trạng thái', 'Status')}
             <select
               value={b.get('status')}
               onChange={(e) => b.set('status', e.target.value)}
             >
-              {GOAL_STATUSES.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.label}
+              {GOAL_STATUS_IDS.map((s) => (
+                <option key={s} value={s}>
+                  {translateStatus(s, lang)}
                 </option>
               ))}
             </select>
           </label>
           <label>
-            Target date
+            {t('Ngày mục tiêu', 'Target date')}
             <input
               type="date"
               value={b.get('targetDate')}
@@ -264,10 +242,10 @@ export function GoalEditor(props: {
           </label>
         </div>
         <label>
-          Category / domain
+          {t('Lĩnh vực', 'Category / domain')}
           <input
             value={b.get('category')}
-            placeholder="e.g. Career, Startup, Health"
+            placeholder={t('VD: Khởi nghiệp, Sức khỏe, Học tập', 'e.g. Career, Startup, Health')}
             onChange={(e) => b.set('category', e.target.value)}
           />
         </label>
@@ -276,26 +254,26 @@ export function GoalEditor(props: {
       {/* Progress & Execution Distinction */}
       <div className="gw-editor-section">
         <div className="gw-section-title">
-          <h3>Progress & execution</h3>
-          <span>Outcome separate from activity</span>
+          <h3>{t('Tiến độ & Thực thi', 'Progress & execution')}</h3>
+          <span>{progressFormula || t('Tách bạch Kết quả và Hành động', 'Outcome separate from activity')}</span>
         </div>
         <div className="gw-metric-grid">
           <div className="gw-metric-box">
-            <small>Outcome progress</small>
+            <small>{t('Tiến độ kết quả', 'Outcome progress')}</small>
             <strong>
               {props.progress?.goalProgress.progressValue == null
-                ? 'Criteria-based'
+                ? t('Chưa có dữ liệu', 'No data yet')
                 : `${Math.round(props.progress.goalProgress.progressValue)}%`}
             </strong>
           </div>
           <div className="gw-metric-box">
-            <small>Milestones</small>
+            <small>{t('Cột mốc', 'Milestones')}</small>
             <strong>
               {doneMilestones} / {props.milestones.length}
             </strong>
           </div>
           <div className="gw-metric-box">
-            <small>Actions executed</small>
+            <small>{t('Hành động xong', 'Actions done')}</small>
             <strong>
               {doneActions} / {props.allGoalActions.length}
             </strong>
@@ -305,7 +283,7 @@ export function GoalEditor(props: {
           <div className="gw-inline-progress">
             <ProgressBar value={(doneActions / props.allGoalActions.length) * 100} />
             <span>
-              {Math.round((doneActions / props.allGoalActions.length) * 100)}% tasks done
+              {Math.round((doneActions / props.allGoalActions.length) * 100)}% {t('việc đã xong', 'tasks done')}
             </span>
           </div>
         )}
@@ -314,16 +292,16 @@ export function GoalEditor(props: {
       {/* Inside this Goal */}
       <div className="gw-editor-section">
         <div className="gw-section-title">
-          <h3>Projects & direct items</h3>
+          <h3>{t('Dự án & mục trực tiếp', 'Projects & direct items')}</h3>
           <div className="gw-mini-actions">
             <button type="button" className="gw-chip-btn" onClick={props.onAddProject}>
-              + Project
+              + {t('Dự án', 'Project')}
             </button>
             <button type="button" className="gw-chip-btn" onClick={props.onAddMilestone}>
-              + Milestone
+              + {t('Cột mốc', 'Milestone')}
             </button>
             <button type="button" className="gw-chip-btn" onClick={props.onAddAction}>
-              + Action
+              + {t('Việc', 'Action')}
             </button>
           </div>
         </div>
@@ -338,8 +316,8 @@ export function GoalEditor(props: {
               <span>
                 <strong>{pr.name}</strong>
                 <small>
-                  Project · {statusLabel(pr.status)}
-                  {pr.deadline ? ` · Due ${formatDateLabel(pr.deadline)}` : ''}
+                  {t('Dự án', 'Project')} · {translateStatus(pr.status, lang)}
+                  {pr.deadline ? ` · ${t('Hạn', 'Due')} ${formatDateLabel(pr.deadline, '', lang)}` : ''}
                 </small>
               </span>
               <b>›</b>
@@ -354,7 +332,7 @@ export function GoalEditor(props: {
               <span className="gw-item-icon milestone">◇</span>
               <span>
                 <strong>{m.title}</strong>
-                <small>Milestone · {statusLabel(m.status)}</small>
+                <small>{t('Cột mốc', 'Milestone')} · {translateStatus(m.status, lang)}</small>
               </span>
               <b>›</b>
             </button>
@@ -369,9 +347,9 @@ export function GoalEditor(props: {
               <span>
                 <strong>{a.title}</strong>
                 <small>
-                  Direct Action
+                  {t('Hành động trực tiếp', 'Direct Action')}
                   {a.recurrenceRule ? ` · ↻ ${a.recurrenceRule}` : ''} ·{' '}
-                  {statusLabel(a.status)}
+                  {translateStatus(a.status, lang)}
                 </small>
               </span>
               <b>›</b>
@@ -379,7 +357,10 @@ export function GoalEditor(props: {
           ))}
           {!props.projects.length && !props.milestones.length && !props.directActions.length && (
             <p className="gw-muted-note">
-              No Projects, Milestones, or direct Actions under {goal.title} yet.
+              {t(
+                `Mục tiêu "${goal.title}" hiện mới là dự định — chưa có Dự án, Cột mốc hay Hành động nào.`,
+                `No Projects, Milestones, or direct Actions under ${goal.title} yet.`,
+              )}
             </p>
           )}
         </div>
@@ -388,70 +369,70 @@ export function GoalEditor(props: {
       {/* Measurements */}
       <div className="gw-editor-section">
         <div className="gw-section-title">
-          <h3>Measurements</h3>
+          <h3>{t('Chỉ số đo (KPI)', 'Measurements')}</h3>
           <button
             type="button"
             className="gw-chip-btn"
             onClick={() => props.setMeasurementFormOpen((open) => !open)}
           >
-            {props.measurementFormOpen ? 'Close' : '+ Add measurement'}
+            {props.measurementFormOpen ? t('Đóng', 'Close') : t('+ Thêm chỉ số', '+ Add measurement')}
           </button>
         </div>
 
         {props.measurementFormOpen && (
           <form className="gw-measure-form" onSubmit={props.onSaveMeasurement}>
             <label>
-              What will you measure?
+              {t('Bạn muốn đo lường chỉ số nào?', 'What will you measure?')}
               <input
                 value={props.measurementLabel}
                 onChange={(e) => props.setMeasurementLabel(e.target.value)}
-                placeholder="e.g. Runs per week, Monthly revenue"
+                placeholder={t('VD: Số buổi chạy/tuần, Người dùng thử nghiệm', 'e.g. Runs per week, Beta users')}
                 required
               />
             </label>
             <div className="gw-field-grid">
               <label>
-                Type
+                {t('Loại dữ liệu', 'Type')}
                 <select
                   value={props.measurementType}
                   onChange={(e) =>
                     props.setMeasurementType(e.target.value as Measurement['valueType'])
                   }
                 >
-                  <option value="NUMBER">Number</option>
-                  <option value="BOOLEAN">Yes / No</option>
-                  <option value="TEXT">Text</option>
+                  <option value="NUMBER">{t('Số lượng', 'Number')}</option>
+                  <option value="BOOLEAN">{t('Đạt / Chưa đạt', 'Yes / No')}</option>
+                  <option value="TEXT">{t('Ghi chú chữ', 'Text')}</option>
                 </select>
               </label>
               <label>
-                Unit (optional)
+                {t('Đơn vị (tùy chọn)', 'Unit (optional)')}
                 <input
                   value={props.measurementUnit}
                   disabled={props.measurementType !== 'NUMBER'}
                   onChange={(e) => props.setMeasurementUnit(e.target.value)}
-                  placeholder="e.g. runs, km, USD"
+                  placeholder={t('VD: buổi, km, %, người', 'e.g. runs, km, %')}
                 />
               </label>
             </div>
             <label>
-              Target (optional)
+              {t('Mục tiêu cần đạt (tùy chọn)', 'Target (optional)')}
               <input
                 value={props.measurementTarget}
                 onChange={(e) => props.setMeasurementTarget(e.target.value)}
-                placeholder="e.g. 3"
+                placeholder="VD: 20"
               />
             </label>
             <button type="submit" className="gw-button primary" disabled={props.busy}>
-              Save measurement
+              {t('Lưu chỉ số', 'Save measurement')}
             </button>
           </form>
         )}
 
         {props.measurementLoadState === 'ERROR' && (
           <p className="gw-muted-note">
-            Measurements unavailable.{' '}
+            {t('Không tải được chỉ số đo.', 'Measurements unavailable.')}{' '}
             <button type="button" className="text-link" onClick={props.onRefreshMeasurements}>
-              Retry
+              {t('Thử lại', 'Retry')}
             </button>
           </p>
         )}
@@ -468,9 +449,9 @@ export function GoalEditor(props: {
                     <small>
                       {latest
                         ? `${latest.value}${m.unit ? ` ${m.unit}` : ''}`
-                        : 'No records yet'}
+                        : t('Chưa ghi số liệu', 'No records yet')}
                       {m.targetValue !== null
-                        ? ` · Target ${m.targetValue}${m.unit ? ` ${m.unit}` : ''}`
+                        ? ` · ${t('Mục tiêu', 'Target')} ${m.targetValue}${m.unit ? ` ${m.unit}` : ''}`
                         : ''}
                     </small>
                   </div>
@@ -481,7 +462,7 @@ export function GoalEditor(props: {
                       props.setEditingMeasurement((cur) => (cur === m.id ? null : m.id))
                     }
                   >
-                    Edit
+                    {t('Sửa', 'Edit')}
                   </button>
                 </div>
 
@@ -492,23 +473,23 @@ export function GoalEditor(props: {
                   >
                     <input name="label" defaultValue={m.label} required />
                     {m.valueType === 'NUMBER' && (
-                      <input name="unit" defaultValue={m.unit ?? ''} placeholder="Unit" />
+                      <input name="unit" defaultValue={m.unit ?? ''} placeholder={t('Đơn vị', 'Unit')} />
                     )}
                     <input
                       name="targetValue"
                       defaultValue={m.targetValue === null ? '' : String(m.targetValue)}
-                      placeholder="Target"
+                      placeholder={t('Mục tiêu', 'Target')}
                     />
                     <button type="submit" className="gw-button">
-                      Update
+                      {t('Cập nhật', 'Update')}
                     </button>
                   </form>
                 )}
 
                 <div className="gw-measure-record">
                   <input
-                    aria-label="Record value"
-                    placeholder={`Record ${m.label.toLowerCase()}…`}
+                    aria-label={t('Ghi nhận giá trị', 'Record value')}
+                    placeholder={`${t('Nhập giá trị mới cho', 'Record')} ${m.label.toLowerCase()}…`}
                     value={props.measurementValues[m.id] ?? ''}
                     onChange={(e) =>
                       props.setMeasurementValues((prev) => ({
@@ -522,7 +503,7 @@ export function GoalEditor(props: {
                     className="gw-button"
                     onClick={() => void props.onRecordMeasurement(m)}
                   >
-                    Record
+                    {t('Ghi nhận', 'Record')}
                   </button>
                 </div>
               </div>
@@ -534,15 +515,15 @@ export function GoalEditor(props: {
       <EditorFooter
         b={b}
         busy={props.busy}
-        label="Goal"
+        label={t('Mục tiêu', 'Goal')}
         onSave={props.onSave}
         onRevert={props.onRevert}
       >
         <button type="button" className="gw-button" onClick={props.onArchive}>
-          Archive
+          {t('Lưu trữ', 'Archive')}
         </button>
         <button type="button" className="gw-button danger" onClick={props.onDelete}>
-          Delete
+          {t('Xóa', 'Delete')}
         </button>
       </EditorFooter>
     </div>
@@ -565,6 +546,7 @@ export function ProjectEditor(props: {
   onSave: (k: string) => void;
   onRevert: (k: string) => void;
 }) {
+  const { lang, t } = useI18n();
   const { project, bind: b } = props;
   const doneActions = props.actions.filter((a) => a.status === 'COMPLETED').length;
   const doneMilestones = props.milestones.filter((m) => m.status === 'COMPLETED').length;
@@ -577,11 +559,11 @@ export function ProjectEditor(props: {
       <div className="gw-editor-head">
         <div>
           <span className="gw-kind project">
-            {parentGoal ? 'Project · Goal deliverable' : 'Independent Project'}
+            {parentGoal ? t('Dự án · Thuộc Mục tiêu', 'Project · Goal deliverable') : t('Dự án độc lập', 'Independent Project')}
           </span>
-          <h2>{b.get('name') || 'Untitled Project'}</h2>
+          <h2>{b.get('name') || t('Dự án chưa đặt tên', 'Untitled Project')}</h2>
         </div>
-        <span className="gw-status">{statusLabel(b.get('status'))}</span>
+        <span className="gw-status">{translateStatus(b.get('status'), lang)}</span>
       </div>
 
       {parentGoal && (
@@ -590,34 +572,34 @@ export function ProjectEditor(props: {
           className="gw-parent-pill"
           onClick={() => props.onSelect({ kind: 'goal', id: parentGoal.id })}
         >
-          <span>Parent Goal:</span> <strong>{parentGoal.title}</strong> →
+          <span>{t('Mục tiêu cha:', 'Parent Goal:')}</span> <strong>{parentGoal.title}</strong> →
         </button>
       )}
 
       <div className="gw-fields">
         <label>
-          Name
+          {t('Tên dự án', 'Name')}
           <input
             value={b.get('name')}
             onChange={(e) => b.set('name', e.target.value)}
           />
         </label>
         <label>
-          Description
+          {t('Mô tả', 'Description')}
           <textarea
             rows={2}
             value={b.get('description')}
             onChange={(e) => b.set('description', e.target.value)}
-            placeholder="Concrete outcome or deliverable scope"
+            placeholder={t('Sản phẩm hoặc phạm vi bàn giao cụ thể', 'Concrete outcome or deliverable scope')}
           />
         </label>
         <label>
-          Primary Goal
+          {t('Gắn với Mục tiêu', 'Primary Goal')}
           <select
             value={project.goalId ?? ''}
             onChange={(e) => props.onMoveToGoal(e.target.value || null)}
           >
-            <option value="">Independent project (no Goal)</option>
+            <option value="">{t('Dự án độc lập (không gắn Mục tiêu)', 'Independent project (no Goal)')}</option>
             {props.goals.map((g) => (
               <option key={g.id} value={g.id}>
                 {g.title}
@@ -627,7 +609,7 @@ export function ProjectEditor(props: {
         </label>
         <div className="gw-field-grid">
           <label>
-            Start date
+            {t('Ngày bắt đầu', 'Start date')}
             <input
               type="date"
               value={b.get('startDate')}
@@ -635,7 +617,7 @@ export function ProjectEditor(props: {
             />
           </label>
           <label>
-            Deadline
+            {t('Hạn chót', 'Deadline')}
             <input
               type="date"
               value={b.get('deadline')}
@@ -644,14 +626,14 @@ export function ProjectEditor(props: {
           </label>
         </div>
         <label>
-          Status
+          {t('Trạng thái', 'Status')}
           <select
             value={b.get('status')}
             onChange={(e) => b.set('status', e.target.value)}
           >
-            {PROJECT_STATUSES.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.label}
+            {PROJECT_STATUS_IDS.map((s) => (
+              <option key={s} value={s}>
+                {translateStatus(s, lang)}
               </option>
             ))}
           </select>
@@ -660,9 +642,9 @@ export function ProjectEditor(props: {
 
       <div className="gw-editor-section">
         <div className="gw-section-title">
-          <h3>Deliverable progress</h3>
+          <h3>{t('Tiến độ bàn giao', 'Deliverable progress')}</h3>
           <span>
-            {doneActions}/{props.actions.length} actions · {doneMilestones}/{props.milestones.length} milestones
+            {doneActions}/{props.actions.length} {t('việc', 'actions')} · {doneMilestones}/{props.milestones.length} {t('cột mốc', 'milestones')}
           </span>
         </div>
         {props.actions.length > 0 && (
@@ -673,10 +655,10 @@ export function ProjectEditor(props: {
         )}
         <div className="gw-mini-actions">
           <button type="button" className="gw-chip-btn" onClick={props.onAddMilestone}>
-            + Milestone
+            + {t('Cột mốc', 'Milestone')}
           </button>
           <button type="button" className="gw-chip-btn" onClick={props.onAddAction}>
-            + Action
+            + {t('Việc', 'Action')}
           </button>
         </div>
         <div className="gw-related-list">
@@ -689,7 +671,7 @@ export function ProjectEditor(props: {
               <span className="gw-item-icon milestone">◇</span>
               <span>
                 <strong>{m.title}</strong>
-                <small>Milestone · {statusLabel(m.status)}</small>
+                <small>{t('Cột mốc', 'Milestone')} · {translateStatus(m.status, lang)}</small>
               </span>
               <b>›</b>
             </button>
@@ -703,7 +685,7 @@ export function ProjectEditor(props: {
               <span className="gw-item-icon action">✓</span>
               <span>
                 <strong>{a.title}</strong>
-                <small>Action · {statusLabel(a.status)}</small>
+                <small>{t('Hành động', 'Action')} · {translateStatus(a.status, lang)}</small>
               </span>
               <b>›</b>
             </button>
@@ -714,15 +696,15 @@ export function ProjectEditor(props: {
       <EditorFooter
         b={b}
         busy={props.busy}
-        label="Project"
+        label={t('Dự án', 'Project')}
         onSave={props.onSave}
         onRevert={props.onRevert}
       >
         <button type="button" className="gw-button" onClick={props.onArchive}>
-          Archive
+          {t('Lưu trữ', 'Archive')}
         </button>
         <button type="button" className="gw-button danger" onClick={props.onDelete}>
-          Delete
+          {t('Xóa', 'Delete')}
         </button>
       </EditorFooter>
     </div>
@@ -742,6 +724,7 @@ export function MilestoneEditor(props: {
   onSave: (k: string) => void;
   onRevert: (k: string) => void;
 }) {
+  const { lang, t } = useI18n();
   const { milestone, bind: b } = props;
   const parentValue = milestone.goalId
     ? `goal:${milestone.goalId}`
@@ -759,10 +742,10 @@ export function MilestoneEditor(props: {
     <div className="gw-editor">
       <div className="gw-editor-head">
         <div>
-          <span className="gw-kind milestone">Milestone · Verifiable Checkpoint</span>
-          <h2>{b.get('title') || 'Untitled Milestone'}</h2>
+          <span className="gw-kind milestone">{t('Cột mốc · Điểm kiểm chứng', 'Milestone · Verifiable Checkpoint')}</span>
+          <h2>{b.get('title') || t('Cột mốc chưa đặt tên', 'Untitled Milestone')}</h2>
         </div>
-        <span className="gw-status">{statusLabel(milestone.status)}</span>
+        <span className="gw-status">{translateStatus(milestone.status, lang)}</span>
       </div>
 
       {(parentGoal || parentProject) && (
@@ -777,29 +760,29 @@ export function MilestoneEditor(props: {
             )
           }
         >
-          <span>Parent {parentGoal ? 'Goal' : 'Project'}:</span>{' '}
+          <span>{parentGoal ? t('Mục tiêu cha:', 'Parent Goal:') : t('Dự án cha:', 'Parent Project:')}</span>{' '}
           <strong>{parentGoal?.title ?? parentProject?.name}</strong> →
         </button>
       )}
 
       <div className="gw-fields">
         <label>
-          Title
+          {t('Tiêu đề', 'Title')}
           <input
             value={b.get('title')}
             onChange={(e) => b.set('title', e.target.value)}
           />
         </label>
         <label>
-          Completion criteria
+          {t('Điều kiện hoàn thành', 'Completion criteria')}
           <input
             value={b.get('completionCriteria')}
             onChange={(e) => b.set('completionCriteria', e.target.value)}
-            placeholder="Verifiable proof of completion"
+            placeholder={t('Bằng chứng kiểm chứng đã hoàn thành', 'Verifiable proof of completion')}
           />
         </label>
         <label>
-          Description
+          {t('Mô tả', 'Description')}
           <textarea
             rows={2}
             value={b.get('description')}
@@ -807,7 +790,7 @@ export function MilestoneEditor(props: {
           />
         </label>
         <label>
-          Target date
+          {t('Ngày mục tiêu', 'Target date')}
           <input
             type="date"
             value={b.get('targetDate')}
@@ -815,7 +798,7 @@ export function MilestoneEditor(props: {
           />
         </label>
         <label>
-          Parent (Goal or Project)
+          {t('Thuộc Mục tiêu hoặc Dự án', 'Parent (Goal or Project)')}
           <select
             value={parentValue}
             onChange={(e) => {
@@ -827,17 +810,17 @@ export function MilestoneEditor(props: {
               }
             }}
           >
-            <optgroup label="Goals">
+            <optgroup label={t('Mục tiêu', 'Goals')}>
               {props.goals.map((g) => (
                 <option key={g.id} value={`goal:${g.id}`}>
-                  Goal: {g.title}
+                  {t('Mục tiêu', 'Goal')}: {g.title}
                 </option>
               ))}
             </optgroup>
-            <optgroup label="Projects">
+            <optgroup label={t('Dự án', 'Projects')}>
               {props.projects.map((pr) => (
                 <option key={pr.id} value={`project:${pr.id}`}>
-                  Project: {pr.name}
+                  {t('Dự án', 'Project')}: {pr.name}
                 </option>
               ))}
             </optgroup>
@@ -848,15 +831,15 @@ export function MilestoneEditor(props: {
       <EditorFooter
         b={b}
         busy={props.busy}
-        label="Milestone"
+        label={t('Cột mốc', 'Milestone')}
         onSave={props.onSave}
         onRevert={props.onRevert}
       >
         <button type="button" className="gw-button" onClick={props.onToggleComplete}>
-          {milestone.status === 'PENDING' ? 'Mark completed' : 'Reopen'}
+          {milestone.status === 'PENDING' ? t('Đánh dấu đạt', 'Mark completed') : t('Mở lại', 'Reopen')}
         </button>
         <button type="button" className="gw-button danger" onClick={props.onDelete}>
-          Delete
+          {t('Xóa', 'Delete')}
         </button>
       </EditorFooter>
     </div>
@@ -878,6 +861,7 @@ export function ActionEditor(props: {
   onSave: (k: string) => void;
   onRevert: (k: string) => void;
 }) {
+  const { lang, t } = useI18n();
   const { action, bind: b } = props;
   const parentValue = action.projectId
     ? `project:${action.projectId}`
@@ -897,14 +881,14 @@ export function ActionEditor(props: {
         <div>
           <span className="gw-kind action">
             {action.projectId
-              ? 'Project Action'
+              ? t('Công việc thuộc Dự án', 'Project Action')
               : action.goalId
-                ? 'Direct Goal Action'
-                : 'Standalone Action'}
+                ? t('Hành động trực tiếp của Mục tiêu', 'Direct Goal Action')
+                : t('Công việc lẻ', 'Standalone Action')}
           </span>
-          <h2>{b.get('title') || 'Untitled Action'}</h2>
+          <h2>{b.get('title') || t('Việc chưa đặt tên', 'Untitled Action')}</h2>
         </div>
-        <span className="gw-status">{statusLabel(action.status)}</span>
+        <span className="gw-status">{translateStatus(action.status, lang)}</span>
       </div>
 
       {(parentProject || parentGoal) && (
@@ -919,43 +903,43 @@ export function ActionEditor(props: {
             )
           }
         >
-          <span>Parent {parentProject ? 'Project' : 'Goal'}:</span>{' '}
+          <span>{parentProject ? t('Dự án cha:', 'Parent Project:') : t('Mục tiêu cha:', 'Parent Goal:')}</span>{' '}
           <strong>{parentProject?.name ?? parentGoal?.title}</strong> →
         </button>
       )}
 
       <div className="gw-fields">
         <label>
-          Title
+          {t('Tên công việc', 'Title')}
           <input
             value={b.get('title')}
             onChange={(e) => b.set('title', e.target.value)}
           />
         </label>
         <label>
-          Notes <span className="gw-optional">optional</span>
+          {t('Ghi chú', 'Notes')} <span className="gw-optional">{t('tùy chọn', 'optional')}</span>
           <textarea
             rows={2}
             value={b.get('description')}
             onChange={(e) => b.set('description', e.target.value)}
-            placeholder="Steps, context, or links"
+            placeholder={t('Các bước thực hiện, ngữ cảnh hoặc đường dẫn', 'Steps, context, or links')}
           />
         </label>
         <div className="gw-field-label">
-          Status
+          {t('Trạng thái', 'Status')}
           <StatusPills
             value={action.status}
             onChange={props.onStatus}
             options={[
-              { id: 'TODO', label: 'To do' },
-              { id: 'IN_PROGRESS', label: 'In progress' },
-              { id: 'COMPLETED', label: 'Done' },
-              { id: 'CANCELLED', label: 'Cancelled' },
+              { id: 'TODO', label: t('Cần làm', 'To do') },
+              { id: 'IN_PROGRESS', label: t('Đang làm', 'In progress') },
+              { id: 'COMPLETED', label: t('Hoàn thành', 'Done') },
+              { id: 'CANCELLED', label: t('Hủy', 'Cancelled') },
             ]}
           />
         </div>
         <label>
-          Belongs to
+          {t('Thuộc về', 'Belongs to')}
           <select
             value={parentValue}
             onChange={(e) => {
@@ -969,18 +953,18 @@ export function ActionEditor(props: {
               }
             }}
           >
-            <option value="">Standalone (no Project or Goal)</option>
-            <optgroup label="Projects">
+            <option value="">{t('Công việc lẻ (không gắn Dự án/Mục tiêu)', 'Standalone (no Project or Goal)')}</option>
+            <optgroup label={t('Dự án', 'Projects')}>
               {props.projects.map((pr) => (
                 <option key={pr.id} value={`project:${pr.id}`}>
-                  Project: {pr.name}
+                  {t('Dự án', 'Project')}: {pr.name}
                 </option>
               ))}
             </optgroup>
-            <optgroup label="Direct Goal Actions">
+            <optgroup label={t('Hành động trực tiếp của Mục tiêu', 'Direct Goal Actions')}>
               {props.goals.map((g) => (
                 <option key={g.id} value={`goal:${g.id}`}>
-                  Goal: {g.title}
+                  {t('Mục tiêu', 'Goal')}: {g.title}
                 </option>
               ))}
             </optgroup>
@@ -988,34 +972,34 @@ export function ActionEditor(props: {
         </label>
         <div className="gw-field-grid">
           <label>
-            Priority
+            {t('Mức ưu tiên', 'Priority')}
             <select
               value={b.get('priority')}
               onChange={(e) => b.set('priority', e.target.value)}
             >
-              {ACTION_PRIORITIES.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.label}
+              {ACTION_PRIORITY_IDS.map((p) => (
+                <option key={p} value={p}>
+                  {translateStatus(p, lang)}
                 </option>
               ))}
             </select>
           </label>
           <label>
-            Recurrence
+            {t('Lặp lại', 'Recurrence')}
             <select
               value={b.get('recurrenceRule')}
               onChange={(e) => b.set('recurrenceRule', e.target.value)}
             >
-              <option value="">One-time</option>
-              <option value="DAILY">Daily</option>
-              <option value="WEEKLY">Weekly</option>
-              <option value="MONTHLY">Monthly</option>
+              <option value="">{t('Một lần', 'One-time')}</option>
+              <option value="DAILY">{t('Hằng ngày', 'Daily')}</option>
+              <option value="WEEKLY">{t('Hằng tuần', 'Weekly')}</option>
+              <option value="MONTHLY">{t('Hằng tháng', 'Monthly')}</option>
             </select>
           </label>
         </div>
         <div className="gw-field-grid">
           <label>
-            Due date
+            {t('Hạn chót', 'Due date')}
             <input
               type="date"
               value={b.get('dueDate')}
@@ -1023,7 +1007,7 @@ export function ActionEditor(props: {
             />
           </label>
           <label>
-            Scheduled date
+            {t('Ngày dự kiến làm', 'Scheduled date')}
             <input
               type="date"
               value={b.get('scheduledDate')}
@@ -1032,13 +1016,13 @@ export function ActionEditor(props: {
           </label>
         </div>
         <label>
-          Estimated duration (minutes)
+          {t('Thời lượng ước tính (phút)', 'Estimated duration (minutes)')}
           <input
             type="number"
             min={1}
             max={1440}
             value={b.get('estimatedDurationMinutes')}
-            placeholder="e.g. 30"
+            placeholder="VD: 30"
             onChange={(e) => b.set('estimatedDurationMinutes', e.target.value)}
           />
         </label>
@@ -1047,18 +1031,18 @@ export function ActionEditor(props: {
       <EditorFooter
         b={b}
         busy={props.busy}
-        label="Action"
+        label={t('Hành động', 'Action')}
         onSave={props.onSave}
         onRevert={props.onRevert}
       >
         <button type="button" className="gw-button" onClick={props.onLog}>
-          Log execution
+          {t('Ghi nhận', 'Log execution')}
         </button>
         <button type="button" className="gw-button" onClick={props.onDuplicate}>
-          Duplicate
+          {t('Nhân bản', 'Duplicate')}
         </button>
         <button type="button" className="gw-button danger" onClick={props.onDelete}>
-          Delete
+          {t('Xóa', 'Delete')}
         </button>
       </EditorFooter>
     </div>

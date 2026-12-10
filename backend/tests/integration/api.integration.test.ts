@@ -704,22 +704,22 @@ describe("FLOW-UP Backend API Integration Tests", () => {
     });
     expect(adjacentRes.status).toBe(201);
 
-    // 8. Progress endpoint: verify unconfigured rules return RULE_NOT_CONFIGURED & null progress
+    // 8. Progress endpoint: verify real calculated outcome progress (60% KPI + 40% Milestones)
     const progRes = await request("GET", `/api/progress/goals/${createdGoalId}`, {
       headers: { Authorization: `Bearer ${userA.token}` }
     });
     expect(progRes.status).toBe(200);
     const progData = await progRes.json<{
       success: boolean;
-      data: { goalId: string; calculationStatus: string; goalProgress: { progressValue: number | null; calculationStatus: string }; actionCompletion: { completedActions: number; completionValue: number | null } | null; measurementProgress: Array<{ currentValue: number; calculationStatus: string }> };
+      data: { goalId: string; calculationStatus: string; goalProgress: { progressValue: number | null; calculationStatus: string }; actionCompletion: { completedActions: number; completionValue: number | null } | null; measurementProgress: Array<{ currentValue: number; progressValue: number | null; calculationStatus: string }> };
     }>();
     expect(progData.success).toBe(true);
     expect(progData.data.goalId).toBe(createdGoalId);
-    expect(progData.data.calculationStatus).toBe("RULE_NOT_CONFIGURED");
-    expect(progData.data.goalProgress.progressValue).toBeNull();
+    expect(progData.data.calculationStatus).toBe("CALCULATED");
+    expect(progData.data.goalProgress.progressValue).toBe(64);
     expect(progData.data.actionCompletion?.completedActions).toBe(1);
     expect(progData.data.actionCompletion?.completionValue).toBe(100);
-    expect(progData.data.measurementProgress[0]).toMatchObject({ currentValue: 4, calculationStatus: "RULE_NOT_CONFIGURED" });
+    expect(progData.data.measurementProgress[0]).toMatchObject({ currentValue: 4, progressValue: 40, calculationStatus: "CALCULATED" });
   });
 
   // FLOW 6: Cross-user data isolation

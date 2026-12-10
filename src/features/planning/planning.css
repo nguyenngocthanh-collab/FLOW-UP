@@ -9,17 +9,18 @@
 .calendar-workspace--context-closed { grid-template-columns: minmax(0, 1fr); }
 .calendar-panel, .calendar-context { min-width: 0; }
 .calendar-panel { padding: 0; border: 0; background: transparent; box-shadow: none; }
-.calendar-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 42px; margin-bottom: 12px; }
-.calendar-toolbar__period, .calendar-toolbar__controls, .calendar-toolbar__nav, .calendar-views { display: flex; align-items: center; }
-.calendar-toolbar__period, .calendar-toolbar__controls { gap: 12px; }
-.calendar-toolbar__period h2 { min-width: 0; margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -.035em; }
+.calendar-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 12px; min-height: 42px; margin-bottom: 12px; }
+.calendar-toolbar__period, .calendar-toolbar__controls, .calendar-toolbar__nav, .calendar-views { display: flex; align-items: center; flex-wrap: nowrap; }
+.calendar-toolbar__period, .calendar-toolbar__controls { gap: 8px; }
+.calendar-toolbar__controls .button { white-space: nowrap; padding: 8px 12px; font-size: 12px; }
+.calendar-toolbar__period h2 { min-width: 0; margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -.03em; white-space: nowrap; }
 .calendar-toolbar__nav { gap: 2px; }
-.calendar-icon-button { display: inline-grid; min-width: 34px; height: 34px; padding: 0 8px; place-items: center; border: 1px solid var(--line); border-radius: 7px; color: var(--ink); background: var(--paper); font: inherit; font-size: 19px; cursor: pointer; transition: background .16s, border-color .16s; }
+.calendar-icon-button { display: inline-grid; min-width: 34px; height: 34px; padding: 0 8px; place-items: center; border: 1px solid var(--line); border-radius: 7px; color: var(--ink); background: var(--paper); font: inherit; font-size: 18px; cursor: pointer; white-space: nowrap; transition: background .16s, border-color .16s; }
 .calendar-icon-button:hover { border-color: #b8c9bc; background: var(--soft); }
 .calendar-icon-button:focus-visible, .calendar-date button:focus-visible, .calendar-month-event:focus-visible, .calendar-views button:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
-.calendar-icon-button--today { min-width: 50px; font-size: 12px; font-weight: 650; }
+.calendar-icon-button--today { min-width: 62px; padding: 0 10px; font-size: 12px; font-weight: 650; white-space: nowrap; }
 .calendar-views { gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); }
-.calendar-views button { min-height: 27px; padding: 4px 9px; border: 0; border-radius: 5px; color: var(--muted); background: transparent; font: inherit; font-size: 12px; cursor: pointer; }
+.calendar-views button { min-height: 27px; padding: 4px 10px; border: 0; border-radius: 5px; color: var(--muted); background: transparent; font: inherit; font-size: 12px; white-space: nowrap; cursor: pointer; }
 .calendar-views .calendar-view--active { color: var(--ink); background: var(--soft); font-weight: 700; }
 .calendar-context-toggle { font-size: 18px; }
 .calendar-feedback { margin: 10px 0; color: var(--muted); font-size: 13px; }
@@ -37,7 +38,7 @@
 .calendar-date__heading { display: flex; align-items: center; gap: 5px; min-height: 25px; }
 .calendar-date__number { display: grid; width: 26px; height: 26px; padding: 0; place-items: center; border: 0; border-radius: 50%; color: inherit; background: transparent; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
 .calendar-date--selected .calendar-date__number, .calendar-date__today { color: white; background: var(--green); }
-.calendar-date__today { padding: 2px 6px; border-radius: 10px; font-size: 9px; }
+.calendar-date__today { padding: 2px 6px; border-radius: 10px; font-size: 9px; white-space: nowrap; }
 .calendar-date__events { display: grid; align-content: start; gap: 3px; min-width: 0; min-height: 0; overflow: hidden; }
 .calendar-month-event { display: flex; align-items: baseline; gap: 5px; min-width: 0; padding: 2px 4px; overflow: hidden; border: 0; border-left: 2px solid var(--green); border-radius: 2px; color: var(--ink); background: #eef6f0; font: inherit; text-align: left; cursor: pointer; }
 .calendar-month-event time { flex: 0 0 auto; color: var(--muted); font-size: 9px; }
@@ -63,7 +64,7 @@
 .calendar-date__add button:hover { background: var(--soft); }
 
 /* Week and Day use one shared, scrollable 24-hour timeline. */
-.calendar-timeline { display: grid; grid-template-columns: repeat(7, minmax(116px, 1fr)); max-height: min(72vh, 820px); overflow: auto; border: 1px solid var(--line); border-radius: 9px; background: var(--paper); }
+.calendar-timeline { display: grid; grid-template-columns: repeat(7, minmax(108px, 1fr)); max-height: min(72vh, 820px); overflow: auto; border: 1px solid var(--line); border-radius: 9px; background: var(--paper); }
 .calendar-timeline--day { grid-template-columns: minmax(0, 1fr); }
 .calendar-timeline__summary { display: flex; justify-content: space-between; align-items: center; padding: 8px 3px; color: var(--muted); font-size: 11px; }
 .calendar-timeline__summary strong { color: var(--ink); }
@@ -79,13 +80,18 @@
 .calendar-timeline__axis { position: absolute; z-index: 1; inset: 0 auto 0 0; width: 42px; background: var(--paper); }
 .calendar-timeline__axis span { position: absolute; right: 5px; color: var(--muted); font-size: 9px; transform: translateY(-50%); }
 .calendar-timeline__event { position: absolute; z-index: 2; min-width: 0; overflow: hidden; }
-.calendar-timeline__event .calendar-event { height: 100%; min-height: 34px; padding: 4px 5px; overflow: auto; border-width: 1px 1px 1px 3px; border-color: #dce8df; border-left-color: var(--green); border-radius: 5px; background: #f5faf6; }
+.calendar-timeline__event .calendar-event { height: 100%; min-height: 36px; padding: 4px 6px; overflow: hidden; border-width: 1px 1px 1px 3px; border-color: #dce8df; border-left-color: var(--green); border-radius: 5px; background: #f5faf6; }
+.calendar-timeline__event:hover { z-index: 5; }
+.calendar-timeline__event:hover .calendar-event { height: auto; min-height: 100%; overflow: visible; box-shadow: var(--shadow); }
 .calendar-timeline__event .calendar-event__main { gap: 2px; }
 .calendar-timeline__event .calendar-event__main time, .calendar-timeline__event .calendar-event__main small, .calendar-timeline__event .calendar-event__state { font-size: 9px; }
-.calendar-timeline__event .calendar-event__main strong { display: -webkit-box; overflow: hidden; font-size: 10px; line-height: 1.2; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.calendar-timeline__event .calendar-event__actions { display: grid; gap: 5px; margin-top: 5px; padding-top: 4px; }
+.calendar-timeline__event .calendar-event__main strong { display: -webkit-box; overflow: hidden; font-size: 10.5px; line-height: 1.25; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.calendar-timeline__event .calendar-event__actions { display: none; gap: 5px; margin-top: 5px; padding-top: 4px; }
+.calendar-timeline__event:hover .calendar-event__actions,
+.calendar-timeline--day .calendar-timeline__event .calendar-event__actions { display: flex; flex-wrap: wrap; }
 .calendar-timeline__event .calendar-event__actions .text-link { font-size: 10px; text-align: left; }
-.calendar-timeline__empty { position: absolute; top: 45%; left: 50%; color: #a1aaa3; font-size: 11px; transform: translate(-50%, -50%); }
+.calendar-timeline__empty { position: absolute; top: 18%; left: 50%; color: var(--muted); opacity: 0.65; font-size: 10px; text-align: center; pointer-events: none; transform: translateX(-50%); }
+.calendar-timeline__day:first-child .calendar-timeline__empty { left: calc(50% + 20px); }
 .calendar-timeline--day .calendar-timeline__day-heading { justify-items: start; grid-template-columns: 1fr auto; align-items: center; height: 56px; padding: 8px 14px; }
 .calendar-timeline--day .calendar-timeline__day-heading > span { font-size: 12px; }
 .calendar-timeline--day .calendar-timeline__day-heading button { grid-column: 2; grid-row: 1 / span 2; }

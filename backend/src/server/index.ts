@@ -87,10 +87,11 @@ const app = createApp({
     },
     ai: {
       apiKey: process.env.GEMINI_API_KEY,
-      model: process.env.GEMINI_MODEL || "gemini-3.8-flash",
+      model: process.env.GEMINI_MODEL || "gemini-2.5-flash",
       timeoutMs: positiveLimit("AI_TIMEOUT_MS", 20000, 60000),
       perUserDaily: positiveLimit("AI_DAILY_USER_LIMIT", 12, 100),
       globalDaily: positiveLimit("AI_DAILY_GLOBAL_LIMIT", 90, 1000),
+      enableFallback: true,
     },
   }
 });

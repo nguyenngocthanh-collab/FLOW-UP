@@ -73,6 +73,7 @@ export class ProgressService {
       measurementResults: inputs.measurementResults,
       actionResult: inputs.actionResult,
       childGoalResults: inputs.childGoalResults,
+      context: { milestoneResult: inputs.milestoneResult ?? null },
     };
     const goalProgress = this.rules.calculateGoal(goalInput);
     return {

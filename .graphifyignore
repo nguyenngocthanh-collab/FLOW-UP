@@ -1,0 +1,22 @@
+# Mirror .gitignore because Graphify uses this file as its ignore list when present.
+node_modules/
+dist/
+coverage/
+.vite/
+*.local
+.env
+.env.*
+!.env.example
+.DS_Store
+data/
+graphify-out/
+*.db
+*.db-wal
+*.db-shm
+
+# Ignore archived exports, prototypes, and duplicate source snapshots.
+dowloads/
+scratch_idea/
+FLOW-UP_C08_C09_Code_Package/
+FLOW-UP-Engineering-Blueprint-v0.1/
+dump/

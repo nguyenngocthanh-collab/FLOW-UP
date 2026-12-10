@@ -1,15 +1,17 @@
-import { useMemo, useState } from 'react';
-import { formatDateLabel } from '../../lib/format';
-import type { Action, Goal, Project, Schedule } from '../../types/domain';
+import { useMemo, useState, type FormEvent } from 'react';
+import { Button } from '../../components/ui/Button';
+import { formatDateLabel, formatMinutes, todayISO } from '../../lib/format';
+import { translateStatus, useI18n } from '../../lib/i18n';
+import type { Action, ActionPriority, ActionStatus, Goal, Milestone, Project, Schedule } from '../../types/domain';
 import './dashboard-home.css';
 
 interface DashboardHomeProps {
   email: string | null;
   goals: Goal[];
   projects: Project[];
+  milestones: Milestone[];
   actions: Action[];
-  nextAction?: Action;
-  nextSchedule: Schedule | null;
+  schedules: Schedule[];
   baseDataLoaded: boolean;
   actionsLoaded: boolean;
   actionsLoadError: boolean;
@@ -17,47 +19,43 @@ interface DashboardHomeProps {
   schedulesLoadError: boolean;
   onNewGoal: () => void;
   onNewProject: () => void;
+  onQuickAddAction: (input: {
+    title: string;
+    priority: ActionPriority;
+    dueDate: string;
+    estimatedDurationMinutes: number | null;
+  }) => Promise<void>;
+  onUpdateActionStatus: (action: Action, status: ActionStatus) => Promise<void>;
   onOpenGoal: (goal: Goal) => void;
-  onOpenProject: (project: Project) => void;
   onOpenExecution: (action: Action) => void;
   onOpenPlanning: () => void;
+  onOpenAssistant: (tab?: 'discovery' | 'schedule', seedPrompt?: string) => void;
   onRetryActions: () => void;
   onRetrySchedules: () => void;
   onViewGoals: () => void;
-  onViewProjects: () => void;
 }
 
-function formatSchedule(value: string): string {
-  const date = new Date(value);
-
-  return date.toLocaleString(undefined, {
-    weekday: 'short',
-    day: 'numeric',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+function localDateOf(iso: string): string {
+  const d = new Date(iso);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-function getGreeting(): string {
-  const hour = new Date().getHours();
-
-  if (hour < 12) return 'Good morning';
-  if (hour < 18) return 'Good afternoon';
-  return 'Good evening';
-}
-
-function getGoalStatus(status: string): string {
-  return status.toLowerCase().replaceAll('_', ' ');
+function formatTimeRange(startAt: string, endAt: string): string {
+  const fmt = (v: string) => {
+    const d = new Date(v);
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  };
+  return `${fmt(startAt)}–${fmt(endAt)}`;
 }
 
 export function DashboardHome({
   email,
   goals,
   projects,
+  milestones,
   actions,
-  nextAction,
-  nextSchedule,
+  schedules,
   baseDataLoaded,
   actionsLoaded,
   actionsLoadError,
@@ -65,420 +63,641 @@ export function DashboardHome({
   schedulesLoadError,
   onNewGoal,
   onNewProject,
+  onQuickAddAction,
+  onUpdateActionStatus,
   onOpenGoal,
-  onOpenProject,
   onOpenExecution,
   onOpenPlanning,
+  onOpenAssistant,
   onRetryActions,
   onRetrySchedules,
   onViewGoals,
-  onViewProjects,
 }: DashboardHomeProps) {
-  const [search, setSearch] = useState('');
+  const { lang, t } = useI18n();
+  const today = todayISO();
 
-  const filteredGoals = useMemo(() => {
-    const keyword = search.trim().toLowerCase();
+  const [quickTitle, setQuickTitle] = useState('');
+  const [quickPriority, setQuickPriority] = useState<ActionPriority>('MEDIUM');
+  const [quickDuration, setQuickDuration] = useState('30');
+  const [quickBusy, setQuickBusy] = useState(false);
+  const [updatingId, setUpdatingId] = useState<string | null>(null);
 
-    if (!keyword) return goals;
+  const greeting = useMemo(() => {
+    const hour = new Date().getHours();
+    if (hour < 12) return t('Chào buổi sáng', 'Good morning');
+    if (hour < 18) return t('Chào buổi chiều', 'Good afternoon');
+    return t('Chào buổi tối', 'Good evening');
+  }, [t]);
 
-    return goals.filter((goal) => {
-      const projectName = projects.find((project) => project.goalId === goal.id)?.name ?? '';
+  const activeGoals = useMemo(
+    () => goals.filter((g) => !g.archivedAt && g.status !== 'ARCHIVED'),
+    [goals],
+  );
+  const activeProjects = useMemo(
+    () => projects.filter((p) => !p.archivedAt && p.status !== 'ARCHIVED'),
+    [projects],
+  );
+  const activeActions = useMemo(
+    () => actions.filter((a) => !a.archivedAt && a.status !== 'CANCELLED'),
+    [actions],
+  );
 
-      return (
-        goal.title.toLowerCase().includes(keyword) ||
-        (goal.description ?? '').toLowerCase().includes(keyword) ||
-        projectName.toLowerCase().includes(keyword)
-      );
+  const goalMap = useMemo(() => new Map(goals.map((g) => [g.id, g])), [goals]);
+  const projectMap = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
+  const actionMap = useMemo(() => new Map(actions.map((a) => [a.id, a])), [actions]);
+
+  const todaySchedules = useMemo(
+    () =>
+      schedules
+        .filter((s) => localDateOf(s.startAt) === today)
+        .sort((a, b) => a.startAt.localeCompare(b.startAt)),
+    [schedules, today],
+  );
+
+  const todayScheduledActionIds = useMemo(
+    () => new Set(todaySchedules.map((s) => s.actionId)),
+    [todaySchedules],
+  );
+
+  const { overdueActions, todayPriorityActions, completedTodayActions } = useMemo(() => {
+    const overdue: Action[] = [];
+    const focus: Action[] = [];
+    const doneToday: Action[] = [];
+
+    for (const a of activeActions) {
+      if (a.status === 'COMPLETED') {
+        if (a.completedAt && localDateOf(a.completedAt) === today) {
+          doneToday.push(a);
+        }
+        continue;
+      }
+      if (a.dueDate && a.dueDate < today) {
+        overdue.push(a);
+      } else if (
+        a.status === 'IN_PROGRESS' ||
+        a.dueDate === today ||
+        a.scheduledDate === today ||
+        todayScheduledActionIds.has(a.id) ||
+        a.priority === 'URGENT'
+      ) {
+        focus.push(a);
+      }
+    }
+
+    // If nothing explicitly due today, surface top 5 open actions so the screen always gives direction
+    if (focus.length === 0 && overdue.length === 0) {
+      const fallback = activeActions
+        .filter((a) => a.status !== 'COMPLETED')
+        .slice(0, 5);
+      focus.push(...fallback);
+    }
+
+    const weight: Record<string, number> = { URGENT: 4, HIGH: 3, MEDIUM: 2, LOW: 1 };
+    focus.sort((a, b) => {
+      if (a.status === 'IN_PROGRESS' && b.status !== 'IN_PROGRESS') return -1;
+      if (b.status === 'IN_PROGRESS' && a.status !== 'IN_PROGRESS') return 1;
+      return (weight[b.priority] ?? 0) - (weight[a.priority] ?? 0);
     });
-  }, [goals, projects, search]);
 
-  const filteredProjects = useMemo(() => {
-    const keyword = search.trim().toLowerCase();
+    return { overdueActions: overdue, todayPriorityActions: focus, completedTodayActions: doneToday };
+  }, [activeActions, today, todayScheduledActionIds]);
 
-    if (!keyword) return projects;
+  const totalCompleted = activeActions.filter((a) => a.status === 'COMPLETED').length;
+  const totalOpen = activeActions.filter((a) => a.status !== 'COMPLETED').length;
 
-    return projects.filter(
-      (project) =>
-        project.name.toLowerCase().includes(keyword) ||
-        (project.description ?? '').toLowerCase().includes(keyword),
-    );
-  }, [projects, search]);
+  // Mathematical daily load ratio vs 360 min (6h) sustainable productive capacity
+  const todayCapacity = 360;
+  const todayScheduledMinutes = todaySchedules.reduce((sum, s) => {
+    const diff = (Date.parse(s.endAt) - Date.parse(s.startAt)) / 60000;
+    return sum + (Number.isFinite(diff) && diff > 0 ? Math.round(diff) : 0);
+  }, 0);
+  const unscheduledDueMinutes = [...overdueActions, ...todayPriorityActions]
+    .filter((a) => !todayScheduledActionIds.has(a.id))
+    .reduce((sum, a) => sum + (a.estimatedDurationMinutes ?? 30), 0);
+  const totalTodayMinutes = todayScheduledMinutes + unscheduledDueMinutes;
+  const loadPct = Math.round((totalTodayMinutes / todayCapacity) * 100);
+  const loadTone = loadPct > 95 ? 'overloaded' : loadPct >= 75 ? 'tight' : 'healthy';
 
-  const completedActions = actions.filter(
-    (action) => action.status === 'COMPLETED',
-  ).length;
+  async function handleQuickAdd(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const trimmed = quickTitle.trim();
+    if (!trimmed) return;
+    setQuickBusy(true);
+    try {
+      await onQuickAddAction({
+        title: trimmed,
+        priority: quickPriority,
+        dueDate: today,
+        estimatedDurationMinutes: Number(quickDuration) || 30,
+      });
+      setQuickTitle('');
+    } finally {
+      setQuickBusy(false);
+    }
+  }
 
-  const openActions = actions.filter(
-    (action) => action.status !== 'COMPLETED',
-  ).length;
+  async function toggleDone(action: Action) {
+    setUpdatingId(action.id);
+    try {
+      await onUpdateActionStatus(
+        action,
+        action.status === 'COMPLETED' ? 'TODO' : 'COMPLETED',
+      );
+    } finally {
+      setUpdatingId(null);
+    }
+  }
 
-  const independentGoals = goals.length;
+  async function toggleInProgress(action: Action) {
+    setUpdatingId(action.id);
+    try {
+      await onUpdateActionStatus(
+        action,
+        action.status === 'IN_PROGRESS' ? 'TODO' : 'IN_PROGRESS',
+      );
+    } finally {
+      setUpdatingId(null);
+    }
+  }
 
-  const nextActionGoal = nextAction
-    ? goals.find((goal) => goal.id === nextAction.goalId)
-    : null;
-  const nextActionProject = nextAction
-    ? projects.find((project) => project.id === nextAction.projectId)
-    : null;
+  function renderActionRow(action: Action, isOverdue = false) {
+    const project = action.projectId ? projectMap.get(action.projectId) : null;
+    const goal = action.goalId
+      ? goalMap.get(action.goalId)
+      : project?.goalId
+        ? goalMap.get(project.goalId)
+        : null;
+    const contextLabel = project?.name ?? goal?.title ?? t('Việc lẻ', 'Standalone');
+    const isDone = action.status === 'COMPLETED';
+    const priorityClass =
+      action.priority === 'URGENT'
+        ? 'today-pill--urgent'
+        : action.priority === 'HIGH'
+          ? 'today-pill--high'
+          : '';
 
-  const scheduledAction = nextSchedule
-    ? actions.find((action) => action.id === nextSchedule.actionId)
-    : null;
+    return (
+      <div
+        key={action.id}
+        className={`today-task ${isOverdue ? 'today-task--overdue' : ''} ${isDone ? 'today-task--done' : ''}`}
+      >
+        <button
+          type="button"
+          className={`today-task__check ${isDone ? 'today-task__check--done' : ''}`}
+          disabled={updatingId === action.id}
+          aria-label={
+            isDone
+              ? t(`Đánh dấu chưa xong: ${action.title}`, `Reopen ${action.title}`)
+              : t(`Hoàn thành: ${action.title}`, `Complete ${action.title}`)
+          }
+          onClick={() => void toggleDone(action)}
+        >
+          {isDone ? '✓' : ''}
+        </button>
 
-  return (
-    <div className="dashboard-home">
-      <section className="dh-welcome">
-        <div className="dh-welcome__content">
-          <span className="dh-eyebrow">YOUR PERSONAL OVERVIEW</span>
-
-          <h2>
-            {getGreeting()}
-            {email ? `, ${email.split('@')[0]}` : ''}.
-          </h2>
-
-          <p>
-            Keep your intentions visible and move one meaningful step forward.
-          </p>
-
-          <div className="dh-welcome__actions">
-            <button
-              type="button"
-              className="dh-button dh-button--primary"
-              onClick={onNewGoal}
-            >
-              <span>＋</span> Create a goal
-            </button>
-
-            <button
-              type="button"
-              className="dh-button dh-button--secondary"
-              onClick={onNewProject}
-            >
-              <span>＋</span> New project
-            </button>
+        <div className="today-task__body">
+          <span className="today-task__title">{action.title}</span>
+          <div className="today-task__meta">
+            <span className={`today-pill ${priorityClass}`}>
+              {translateStatus(action.priority, lang)}
+            </span>
+            <span>{contextLabel}</span>
+            {action.estimatedDurationMinutes ? (
+              <span>· {formatMinutes(action.estimatedDurationMinutes, lang)}</span>
+            ) : null}
+            {action.dueDate ? (
+              <span>
+                · {t('Hạn', 'Due')} {formatDateLabel(action.dueDate, '', lang)}
+              </span>
+            ) : null}
+            {action.status === 'IN_PROGRESS' && (
+              <span className="today-pill">{t('Đang làm', 'In progress')}</span>
+            )}
           </div>
         </div>
 
-        <div className="dh-welcome__decoration" aria-hidden="true">
-          <div className="dh-orbit dh-orbit--one" />
-          <div className="dh-orbit dh-orbit--two" />
-          <div className="dh-orbit__center">f</div>
+        <div className="today-task__actions">
+          {!isDone && (
+            <button
+              type="button"
+              className="today-mini-btn"
+              disabled={updatingId === action.id}
+              onClick={() => void toggleInProgress(action)}
+            >
+              {action.status === 'IN_PROGRESS'
+                ? t('Tạm dừng', 'Pause')
+                : t('Bắt đầu', 'Start')}
+            </button>
+          )}
+          <button
+            type="button"
+            className="today-mini-btn"
+            onClick={() => onOpenExecution(action)}
+          >
+            {t('Ghi chú', 'Log')}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="today-hub">
+      <section className="today-hero">
+        <div className="today-hero__main">
+          <span className="eyebrow">{t('TRẠNG THÁI HÔM NAY', 'TODAY AT A GLANCE')}</span>
+          <h2>
+            {greeting}
+            {email ? `, ${email.split('@')[0]}` : ''}.
+          </h2>
+          <p>
+            {overdueActions.length > 0
+              ? t(
+                  `Bạn có ${overdueActions.length} việc quá hạn và ${todayPriorityActions.length} việc trọng tâm hôm nay. Hãy xử lý từng việc hoặc nhờ AI dời lịch thông minh.`,
+                  `You have ${overdueActions.length} overdue item(s) and ${todayPriorityActions.length} focus task(s) today.`,
+                )
+              : todayPriorityActions.length > 0
+                ? t(
+                    `Hôm nay có ${todayPriorityActions.length} việc ưu tiên và ${todaySchedules.length} khung giờ đã chốt. Giữ nhịp độ đều để không kiệt sức.`,
+                    `${todayPriorityActions.length} focus task(s) and ${todaySchedules.length} scheduled block(s) today.`,
+                  )
+                : t(
+                    'Hôm nay khá thoáng! Thêm nhanh một công việc lẻ bên dưới hoặc nhờ Trợ lý AI lên kế hoạch cho mục tiêu mới.',
+                    'Your day is clear! Quick-add a task below or let the AI Planner structure a new goal.',
+                  )}
+          </p>
+          <div className={`today-capacity-pill today-capacity-pill--${loadTone}`}>
+            <span>●</span>
+            <span>
+              {t(
+                `Tải trọng hôm nay: ${loadPct}% (${formatMinutes(totalTodayMinutes, lang)} / ${formatMinutes(todayCapacity, lang)})`,
+                `Today’s load: ${loadPct}% (${formatMinutes(totalTodayMinutes, lang)} / ${formatMinutes(todayCapacity, lang)})`,
+              )}
+              {loadTone === 'overloaded'
+                ? t(' — Cảnh báo quá tải!', ' — Overload warning!')
+                : loadTone === 'tight'
+                  ? t(' — Khá sát tải', ' — Tight schedule')
+                  : t(' — Vùng an toàn', ' — Healthy pace')}
+            </span>
+          </div>
+        </div>
+
+        <div className="today-hero__actions">
+          <Button type="button" onClick={() => onOpenAssistant('schedule')}>
+            ✦ {t('Lập & Cân bằng lịch AI', 'AI Smart Schedule')}
+          </Button>
+          <Button type="button" variant="secondary" onClick={onNewGoal}>
+            ＋ {t('Mục tiêu mới', 'New Goal')}
+          </Button>
+          <Button type="button" variant="secondary" onClick={onNewProject}>
+            ＋ {t('Dự án mới', 'New Project')}
+          </Button>
         </div>
       </section>
 
-      <section className="dh-stats">
-        <article className="dh-stat">
-          <span className="dh-stat__label">GOALS</span>
-          <strong>{baseDataLoaded ? goals.length : '—'}</strong>
+      <form className="today-quick-capture" onSubmit={(e) => void handleQuickAdd(e)}>
+        <input
+          type="text"
+          value={quickTitle}
+          onChange={(e) => setQuickTitle(e.target.value)}
+          placeholder={t(
+            'Thêm nhanh việc lẻ / lịch đột xuất cho hôm nay (VD: Họp nhóm 15h, Nộp báo cáo)...',
+            'Quick-add a standalone task or sudden meeting for today...',
+          )}
+          aria-label={t('Thêm nhanh công việc hôm nay', 'Quick add today task')}
+          maxLength={160}
+        />
+        <select
+          value={quickPriority}
+          onChange={(e) => setQuickPriority(e.target.value as ActionPriority)}
+          aria-label={t('Mức ưu tiên', 'Priority')}
+        >
+          <option value="URGENT">{t('Khẩn cấp', 'Urgent')}</option>
+          <option value="HIGH">{t('Ưu tiên cao', 'High')}</option>
+          <option value="MEDIUM">{t('Trung bình', 'Medium')}</option>
+          <option value="LOW">{t('Thấp', 'Low')}</option>
+        </select>
+        <select
+          value={quickDuration}
+          onChange={(e) => setQuickDuration(e.target.value)}
+          aria-label={t('Thời lượng ước tính', 'Estimated duration')}
+        >
+          <option value="15">15 {t('phút', 'min')}</option>
+          <option value="30">30 {t('phút', 'min')}</option>
+          <option value="45">45 {t('phút', 'min')}</option>
+          <option value="60">60 {t('phút', 'min')}</option>
+          <option value="90">90 {t('phút', 'min')}</option>
+        </select>
+        <Button type="submit" disabled={quickBusy || !quickTitle.trim()}>
+          {quickBusy ? t('Đang thêm…', 'Adding…') : t('＋ Thêm việc ngay', '＋ Add now')}
+        </Button>
+      </form>
+
+      <section className="today-stats">
+        <article className={`today-stat ${overdueActions.length > 0 ? 'today-stat--warn' : ''}`}>
+          <span className="today-stat__label">{t('VIỆC QUÁ HẠN', 'OVERDUE')}</span>
+          <strong>{actionsLoaded ? overdueActions.length : '—'}</strong>
           <small>
-            {baseDataLoaded
-              ? `${independentGoals} independent`
-              : 'Loading goals'}
+            {overdueActions.length > 0
+              ? t('Cần xử lý hoặc dời lịch', 'Needs action or reschedule')
+              : t('Không có việc tồn đọng', 'All caught up')}
           </small>
         </article>
-
-        <article className="dh-stat">
-          <span className="dh-stat__label">PROJECTS</span>
-          <strong>{baseDataLoaded ? projects.length : '—'}</strong>
-          <small>Organized areas of work</small>
+        <article className="today-stat">
+          <span className="today-stat__label">{t('VIỆC ĐANG MỞ', 'OPEN ACTIONS')}</span>
+          <strong>{actionsLoaded ? totalOpen : '—'}</strong>
+          <small>{t('Tổng bước thực thi cần hoàn thành', 'Remaining active steps')}</small>
         </article>
-
-        <article className="dh-stat">
-          <span className="dh-stat__label">OPEN ACTIONS</span>
-          <strong>{actionsLoaded ? openActions : '—'}</strong>
-          <small>Steps still to complete</small>
+        <article className="today-stat">
+          <span className="today-stat__label">{t('ĐÃ HOÀN THÀNH', 'COMPLETED ACTIONS')}</span>
+          <strong>{actionsLoaded ? totalCompleted : '—'}</strong>
+          <small>
+            {completedTodayActions.length > 0
+              ? t(`+${completedTodayActions.length} hoàn thành hôm nay`, `+${completedTodayActions.length} done today`)
+              : t('Tổng hành động đã xong', 'Total completed steps')}
+          </small>
         </article>
-
-        <article className="dh-stat">
-          <span className="dh-stat__label">COMPLETED ACTIONS</span>
-          <strong>{actionsLoaded ? completedActions : '—'}</strong>
-          <small>Completed steps</small>
+        <article className="today-stat">
+          <span className="today-stat__label">{t('MỤC TIÊU · DỰ ÁN', 'GOALS · PROJECTS')}</span>
+          <strong>
+            {baseDataLoaded ? `${activeGoals.length} · ${activeProjects.length}` : '—'}
+          </strong>
+          <small>{t('Đang theo dõi trong không gian này', 'Active in this workspace')}</small>
         </article>
       </section>
 
-      <section className="dh-focus-grid">
-        <article className="dh-focus-card dh-focus-card--action">
-          <div className="dh-section-label">
-            <span className="dh-section-label__icon">↗</span>
-            <span>NEXT ACTION</span>
+      <div className="today-grid">
+        <section className="panel">
+          <div className="today-section-head">
+            <div>
+              <h3>{t('Danh sách hành động trọng tâm', 'Today’s focus queue')}</h3>
+              <span>
+                {t(
+                  'Tick để hoàn thành ngay hoặc bấm Bắt đầu để tập trung',
+                  'Check off when done or start focusing right away',
+                )}
+              </span>
+            </div>
+            {overdueActions.length > 0 && (
+              <button
+                type="button"
+                className="text-link"
+                onClick={() => onOpenAssistant('schedule')}
+              >
+                ✦ {t('Dời việc quá hạn', 'Reschedule overdue')}
+              </button>
+            )}
           </div>
 
           {actionsLoadError ? (
-            <div className="dh-state">
-              <strong>Actions could not be loaded</strong>
-              <button type="button" onClick={onRetryActions}>
-                Try again
+            <div className="inline-error">
+              {t('Không tải được danh sách công việc.', 'Could not load actions.')}{' '}
+              <button type="button" className="text-link" onClick={onRetryActions}>
+                {t('Thử lại', 'Try again')}
               </button>
             </div>
           ) : !actionsLoaded ? (
-            <p className="dh-muted">Loading your actions…</p>
-          ) : nextAction ? (
-            <div className="dh-focus-content">
-              <h3>{nextAction.title}</h3>
-
-              <p>
-                {nextActionGoal?.title ?? nextActionProject?.name ?? 'Standalone Action'} ·{' '}
-                {nextAction.status === 'IN_PROGRESS' ? 'In progress' : 'To do'}
-              </p>
-
-              <button
-                type="button"
-                className="dh-inline-link"
-                onClick={() => onOpenExecution(nextAction)}
-              >
-                Open execution <span>→</span>
-              </button>
-            </div>
+            <p className="empty-line">{t('Đang tải công việc…', 'Loading actions…')}</p>
           ) : (
-            <div className="dh-state">
-              <strong>No open actions</strong>
-              <p>Add a Goal Action, Project Action, or standalone task whenever you need one.</p>
-              <button type="button" onClick={onViewGoals}>
-                Explore goals
-              </button>
+            <div className="today-task-group">
+              {overdueActions.length > 0 && (
+                <>
+                  <div className="today-group-label today-group-label--overdue">
+                    <span>{t(`Quá hạn (${overdueActions.length})`, `Overdue (${overdueActions.length})`)}</span>
+                  </div>
+                  {overdueActions.map((a) => renderActionRow(a, true))}
+                </>
+              )}
+
+              {todayPriorityActions.length > 0 ? (
+                <>
+                  <div className="today-group-label">
+                    <span>
+                      {t(
+                        `Trọng tâm hôm nay (${todayPriorityActions.length})`,
+                        `Today’s focus (${todayPriorityActions.length})`,
+                      )}
+                    </span>
+                  </div>
+                  {todayPriorityActions.map((a) => renderActionRow(a))}
+                </>
+              ) : overdueActions.length === 0 ? (
+                <div className="empty-state">
+                  <span className="empty-state__icon">✓</span>
+                  <h3>{t('Chưa có công việc nào cần làm hôm nay', 'No open actions for today')}</h3>
+                  <p>
+                    {t(
+                      'Bạn có thể thêm nhanh một việc lẻ ở thanh phía trên, hoặc dùng Trợ lý AI để biến ý tưởng mơ hồ thành lộ trình rõ ràng.',
+                      'Quick-add a standalone task above, or use the AI Planner to turn a fuzzy idea into concrete steps.',
+                    )}
+                  </p>
+                  <Button type="button" variant="secondary" onClick={() => onOpenAssistant('discovery')}>
+                    ✦ {t('Khám phá mục tiêu cùng AI', 'Discover goals with AI')}
+                  </Button>
+                </div>
+              ) : null}
+
+              {completedTodayActions.length > 0 && (
+                <>
+                  <div className="today-group-label">
+                    <span>
+                      {t(
+                        `Đã hoàn thành hôm nay (${completedTodayActions.length})`,
+                        `Completed today (${completedTodayActions.length})`,
+                      )}
+                    </span>
+                  </div>
+                  {completedTodayActions.map((a) => renderActionRow(a))}
+                </>
+              )}
             </div>
           )}
-        </article>
+        </section>
 
-        <article className="dh-focus-card dh-focus-card--schedule">
-          <div className="dh-section-label">
-            <span className="dh-section-label__icon">▤</span>
-            <span>UPCOMING SCHEDULE</span>
-          </div>
-
-          {schedulesLoadError ? (
-            <div className="dh-state">
-              <strong>Schedule could not be loaded</strong>
-              <button type="button" onClick={onRetrySchedules}>
-                Try again
-              </button>
-            </div>
-          ) : !schedulesLoaded ? (
-            <p className="dh-muted">Loading your schedule…</p>
-          ) : nextSchedule ? (
-            <div className="dh-focus-content">
-              <h3>{scheduledAction?.title ?? 'Scheduled action'}</h3>
-
-              <p>{formatSchedule(nextSchedule.startAt)}</p>
-
-              <button
-                type="button"
-                className="dh-inline-link"
-                onClick={onOpenPlanning}
-              >
-                Open planning <span>→</span>
-              </button>
-            </div>
-          ) : (
-            <div className="dh-state">
-              <strong>Nothing scheduled this week</strong>
-              <p>Choose a time for one of your open actions.</p>
-              <button type="button" onClick={onOpenPlanning}>
-                Open planning
-              </button>
-            </div>
-          )}
-        </article>
-      </section>
-
-      <section className="dh-workspace-section">
-        <div className="dh-section-heading">
-          <div>
-            <span className="dh-eyebrow">YOUR WORKSPACE</span>
-            <h2>Everything in motion</h2>
-            <p>Find the goal or project you want to move forward.</p>
-          </div>
-
-          <label className="dh-search">
-            <span aria-hidden="true">⌕</span>
-            <input
-              type="search"
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder="Search goals and projects…"
-              aria-label="Search goals and projects"
-            />
-            {search && (
-              <button
-                type="button"
-                aria-label="Clear search"
-                onClick={() => setSearch('')}
-              >
-                ×
-              </button>
-            )}
-          </label>
-        </div>
-
-        <div className="dh-content-grid">
-          <section className="dh-list-panel">
-            <div className="dh-panel-heading">
+        <div className="today-column">
+          <section className="panel">
+            <div className="today-section-head">
               <div>
-                <h3>Goals</h3>
-                <span>{baseDataLoaded ? goals.length : '—'} total</span>
+                <h3>{t('Lịch trình hôm nay', 'Today’s schedule')}</h3>
+                <span>{t(`${todaySchedules.length} khung giờ đã xếp`, `${todaySchedules.length} time blocks`)}</span>
               </div>
-
-              <button
-                type="button"
-                className="dh-text-button"
-                onClick={onViewGoals}
-              >
-                View all <span>→</span>
+              <button type="button" className="text-link" onClick={onOpenPlanning}>
+                {t('Mở lịch', 'Open calendar')} →
               </button>
             </div>
 
-            {!baseDataLoaded ? (
-              <p className="dh-empty-line">Loading goals…</p>
-            ) : filteredGoals.length === 0 ? (
-              <div className="dh-empty">
-                <span className="dh-empty__icon">◎</span>
-                <strong>{search ? 'No matching goals' : 'No goals yet'}</strong>
-                <p>
-                  {search
-                    ? 'Try another search term.'
-                    : 'Start with an outcome that matters to you.'}
-                </p>
-                {!search && (
-                  <button
-                    type="button"
-                    className="dh-button dh-button--secondary"
-                    onClick={onNewGoal}
-                  >
-                    Create a goal
-                  </button>
-                )}
+            {schedulesLoadError ? (
+              <div className="inline-error">
+                {t('Không tải được lịch trình.', 'Could not load schedule.')}{' '}
+                <button type="button" className="text-link" onClick={onRetrySchedules}>
+                  {t('Thử lại', 'Try again')}
+                </button>
               </div>
-            ) : (
-              <div className="dh-goal-list">
-                {filteredGoals.slice(0, 6).map((goal) => {
-                  const project = projects.find((item) => item.goalId === goal.id);
-
+            ) : !schedulesLoaded ? (
+              <p className="empty-line">{t('Đang tải lịch hôm nay…', 'Loading schedule…')}</p>
+            ) : todaySchedules.length > 0 ? (
+              <div className="today-timeline">
+                {todaySchedules.map((s) => {
+                  const act = actionMap.get(s.actionId);
+                  const proj = act?.projectId ? projectMap.get(act.projectId) : null;
+                  const goal = act?.goalId
+                    ? goalMap.get(act.goalId)
+                    : proj?.goalId
+                      ? goalMap.get(proj.goalId)
+                      : null;
                   return (
-                    <button
-                      type="button"
-                      className="dh-goal-row"
-                      key={goal.id}
-                      onClick={() => onOpenGoal(goal)}
-                    >
-                      <span className="dh-goal-row__mark">◎</span>
-
-                      <span className="dh-row-main">
-                        <strong>{goal.title}</strong>
-                    <small>{project?.name ? `Project: ${project.name}` : 'Independent outcome'}</small>
+                    <div key={s.id} className="today-slot">
+                      <span className="today-slot__time">
+                        {formatTimeRange(s.startAt, s.endAt)}
                       </span>
-
-                      <span className="dh-row-meta">
-                        <span className="dh-status">
-                          {getGoalStatus(goal.status)}
-                        </span>
-                        <small>{formatDateLabel(goal.targetDate)}</small>
-                      </span>
-
-                      <span className="dh-row-arrow">→</span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {filteredGoals.length > 6 && (
-              <button
-                type="button"
-                className="dh-list-footer"
-                onClick={onViewGoals}
-              >
-                View all {filteredGoals.length} goals →
-              </button>
-            )}
-          </section>
-
-          <section className="dh-list-panel">
-            <div className="dh-panel-heading">
-              <div>
-                <h3>Projects</h3>
-                <span>{baseDataLoaded ? projects.length : '—'} total</span>
-              </div>
-
-              <button
-                type="button"
-                className="dh-text-button"
-                onClick={onViewProjects}
-              >
-                View all <span>→</span>
-              </button>
-            </div>
-
-            {!baseDataLoaded ? (
-              <p className="dh-empty-line">Loading projects…</p>
-            ) : filteredProjects.length === 0 ? (
-              <div className="dh-empty">
-                <span className="dh-empty__icon">▦</span>
-                <strong>
-                  {search ? 'No matching projects' : 'No projects yet'}
-                </strong>
-                <p>
-                  {search
-                    ? 'Try another search term.'
-                    : 'Create a project when you need to group related goals.'}
-                </p>
-                {!search && (
-                  <button
-                    type="button"
-                    className="dh-button dh-button--secondary"
-                    onClick={onNewProject}
-                  >
-                    Create a project
-                  </button>
-                )}
-              </div>
-            ) : (
-              <div className="dh-project-list">
-                {filteredProjects.slice(0, 6).map((project, index) => {
-                  const associatedGoal = goals.find((goal) => goal.id === project.goalId);
-
-                  return (
-                    <button
-                      type="button"
-                      className="dh-project-row"
-                      key={project.id}
-                      onClick={() => onOpenProject(project)}
-                    >
-                      <span
-                        className={`dh-project-mark dh-project-mark--${index % 3}`}
-                      >
-                        {project.name.slice(0, 1).toUpperCase()}
-                      </span>
-
-                      <span className="dh-row-main">
-                        <strong>{project.name}</strong>
+                      <div className="today-slot__info">
+                        <strong>{act?.title ?? t('Công việc đã xếp lịch', 'Scheduled action')}</strong>
                         <small>
-                          {project.description || 'No description'}
+                          {proj?.name ?? goal?.title ?? t('Việc lẻ', 'Standalone')} ·{' '}
+                          {act ? translateStatus(act.status, lang) : ''}
                         </small>
-                      </span>
+                      </div>
+                      {act && (
+                        <button
+                          type="button"
+                          className="today-mini-btn"
+                          onClick={() => onOpenExecution(act)}
+                        >
+                          {t('Ghi nhận', 'Log')}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="empty-state">
+                <span className="empty-state__icon">▤</span>
+                <h3>{t('Chưa có khung giờ nào hôm nay', 'No time blocks today')}</h3>
+                <p>
+                  {t(
+                    'Để Trợ lý AI tự tìm khung giờ trống an toàn cho các việc ưu tiên của bạn.',
+                    'Let the Smart Scheduler pack your top actions into conflict-free slots.',
+                  )}
+                </p>
+                <Button type="button" variant="secondary" onClick={() => onOpenAssistant('schedule')}>
+                  ✦ {t('Xếp lịch thông minh', 'Auto-schedule with AI')}
+                </Button>
+              </div>
+            )}
+          </section>
 
-                      <span className="dh-project-count">
-                        {associatedGoal ? `Goal: ${associatedGoal.title}` : 'Independent project'}
-                      </span>
+          <section className="panel">
+            <div className="today-section-head">
+              <div>
+                <h3>{t('Nhịp độ Mục tiêu', 'Goal momentum')}</h3>
+                <span>{t(`${activeGoals.length} mục tiêu đang mở`, `${activeGoals.length} active goals`)}</span>
+              </div>
+              <button type="button" className="text-link" onClick={onViewGoals}>
+                {t('Quản lý cấu trúc', 'Manage structure')} →
+              </button>
+            </div>
 
-                      <span className="dh-row-arrow">→</span>
-                    </button>
+            {!baseDataLoaded ? (
+              <p className="empty-line">{t('Đang tải mục tiêu…', 'Loading goals…')}</p>
+            ) : activeGoals.length === 0 ? (
+              <div className="empty-state">
+                <span className="empty-state__icon">◎</span>
+                <h3>{t('Chưa có Mục tiêu nào', 'No goals yet')}</h3>
+                <p>
+                  {t(
+                    'Bắt đầu bằng 1 mục tiêu quan trọng nhất, hoặc nhập ý tưởng mông lung để AI gợi ý lộ trình.',
+                    'Create your first key outcome, or let AI clarify a rough intention.',
+                  )}
+                </p>
+                <Button type="button" variant="secondary" onClick={onNewGoal}>
+                  ＋ {t('Tạo mục tiêu đầu tiên', 'Create first goal')}
+                </Button>
+              </div>
+            ) : (
+              <div className="today-goals">
+                {activeGoals.slice(0, 5).map((goal) => {
+                  const childProjectIds = new Set(
+                    activeProjects.filter((p) => p.goalId === goal.id).map((p) => p.id),
+                  );
+                  const goalActions = activeActions.filter(
+                    (a) => a.goalId === goal.id || (a.projectId !== null && childProjectIds.has(a.projectId)),
+                  );
+                  const goalMilestones = milestones.filter(
+                    (m) => m.goalId === goal.id || (m.projectId !== null && childProjectIds.has(m.projectId)),
+                  );
+                  const doneCount = goalActions.filter((a) => a.status === 'COMPLETED').length;
+                  const isIntentionOnly =
+                    goalActions.length === 0 && childProjectIds.size === 0 && goalMilestones.length === 0;
+                  const pct = goalActions.length
+                    ? Math.round((doneCount / goalActions.length) * 100)
+                    : 0;
+
+                  return (
+                    <div key={goal.id} className="today-goal-card">
+                      <div className="today-goal-card__top">
+                        <div style={{ cursor: 'pointer' }} onClick={() => onOpenGoal(goal)}>
+                          <strong>{goal.title}</strong>
+                          <small>
+                            {translateStatus(goal.priorityTier, lang)}
+                            {goal.timeAllocationWeight ? ` · ${goal.timeAllocationWeight}%` : ''}
+                            {goal.targetDate ? ` · ${formatDateLabel(goal.targetDate, '', lang)}` : ''}
+                          </small>
+                        </div>
+                        {isIntentionOnly ? (
+                          <span className="today-pill today-pill--intention">
+                            {t('Mới là dự định', 'Intention only')}
+                          </span>
+                        ) : (
+                          <span className="today-pill">{pct}%</span>
+                        )}
+                      </div>
+
+                      {!isIntentionOnly ? (
+                        <>
+                          <div className="today-progress-bar">
+                            <span style={{ width: `${pct}%` }} />
+                          </div>
+                          <div className="today-goal-card__foot">
+                            <span>
+                              {doneCount}/{goalActions.length} {t('hành động', 'actions')} ·{' '}
+                              {goalMilestones.filter((m) => m.status === 'COMPLETED').length}/
+                              {goalMilestones.length} {t('cột mốc', 'milestones')}
+                            </span>
+                            <button
+                              type="button"
+                              className="text-link"
+                              onClick={() => onOpenGoal(goal)}
+                            >
+                              {t('Chi tiết', 'Open')} →
+                            </button>
+                          </div>
+                        </>
+                      ) : (
+                        <div className="today-goal-card__foot">
+                          <span>
+                            {t(
+                              'Chưa có dự án hoặc hành động thực thi nào.',
+                              'No projects or concrete actions yet.',
+                            )}
+                          </span>
+                          <button
+                            type="button"
+                            className="text-link"
+                            onClick={() => onOpenAssistant('discovery', goal.title)}
+                          >
+                            ✦ {t('Nhờ AI rã việc', 'Break down with AI')}
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   );
                 })}
               </div>
             )}
-
-            {filteredProjects.length > 6 && (
-              <button
-                type="button"
-                className="dh-list-footer"
-                onClick={onViewProjects}
-              >
-                View all {filteredProjects.length} projects →
-              </button>
-            )}
           </section>
         </div>
-      </section>
+      </div>
     </div>
   );
 }

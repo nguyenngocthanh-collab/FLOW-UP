@@ -1,4 +1,4 @@
-export type AIUserContext = { userId: string; isAuthenticated: true };
+export type AIUserContext = { userId: string; isAuthenticated: true; workspaceId?: string };
 
 export type AIOperationType =
   | "GOAL_CLARIFICATION"

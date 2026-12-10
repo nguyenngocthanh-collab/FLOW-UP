@@ -3,6 +3,7 @@ import { Button } from '../../components/ui/Button';
 import { Field, TextArea } from '../../components/ui/Field';
 import { Modal } from '../../components/ui/Modal';
 import { localDateTimeInput } from '../../lib/format';
+import { translateStatus, useI18n } from '../../lib/i18n';
 import type {
   Action,
   ActionPriority,
@@ -34,20 +35,15 @@ interface GoalModalsProps {
   onSubmitExecution: (event: FormEvent<HTMLFormElement>) => Promise<void>;
 }
 
-const PRIORITY_TIERS: { value: GoalPriorityTier; label: string }[] = [
-  { value: 'TIER_1', label: 'Tier 1 — Primary focus' },
-  { value: 'TIER_2', label: 'Tier 2 — Secondary focus' },
-  { value: 'MAINTENANCE', label: 'Maintenance — Keep stable' },
-  { value: 'ON_HOLD', label: 'On hold — Paused' },
-  { value: 'SOMEDAY', label: 'Someday — Future' },
+const PRIORITY_TIER_IDS: GoalPriorityTier[] = [
+  'TIER_1',
+  'TIER_2',
+  'MAINTENANCE',
+  'ON_HOLD',
+  'SOMEDAY',
 ];
 
-const ACTION_PRIORITIES: { value: ActionPriority; label: string }[] = [
-  { value: 'LOW', label: 'Low' },
-  { value: 'MEDIUM', label: 'Medium' },
-  { value: 'HIGH', label: 'High' },
-  { value: 'URGENT', label: 'Urgent' },
-];
+const ACTION_PRIORITY_IDS: ActionPriority[] = ['LOW', 'MEDIUM', 'HIGH', 'URGENT'];
 
 export function GoalModals({
   modal,
@@ -63,6 +59,7 @@ export function GoalModals({
   onSubmitAction,
   onSubmitExecution,
 }: GoalModalsProps) {
+  const { lang, t } = useI18n();
   const activeGoals = goals.filter((g) => !g.archivedAt && g.status !== 'ARCHIVED');
   const activeProjects = projects.filter((p) => !p.archivedAt && p.status !== 'ARCHIVED');
 
@@ -96,79 +93,97 @@ export function GoalModals({
   return (
     <>
       {modal === 'goal' && (
-        <Modal title="Create a Goal" onClose={onClose}>
+        <Modal title={t('Tạo Mục tiêu mới', 'Create a Goal')} onClose={onClose}>
           <form className="form-stack" onSubmit={onSubmitGoal}>
             <Field
-              label="Goal title"
+              label={t('Tên mục tiêu', 'Goal title')}
               name="title"
-              placeholder="e.g. Become a startup founder, Build financial security"
+              placeholder={t(
+                'VD: Ra mắt sản phẩm khởi nghiệp, Chạy bền 5km',
+                'e.g. Launch startup MVP, Run a 5K',
+              )}
               required
               maxLength={160}
               autoFocus
             />
             <TextArea
-              label="Description"
+              label={t('Mô tả', 'Description')}
               name="description"
-              placeholder="What future outcome or state do you want to achieve?"
+              placeholder={t(
+                'Kết quả hoặc trạng thái bạn muốn đạt tới là gì?',
+                'What future outcome or state do you want to achieve?',
+              )}
             />
             <Field
-              label="Success criteria (optional)"
+              label={t('Tiêu chí thành công (tùy chọn)', 'Success criteria (optional)')}
               name="successCriteria"
-              placeholder="How will you verify this Goal is achieved?"
+              placeholder={t(
+                'Làm sao để kiểm chứng bạn đã đạt mục tiêu này?',
+                'How will you verify this Goal is achieved?',
+              )}
               maxLength={2000}
             />
             <div className="gw-form-row">
               <label className="field">
-                <span>Priority tier</span>
+                <span>{t('Hạng ưu tiên', 'Priority tier')}</span>
                 <select name="priorityTier" defaultValue="TIER_1">
-                  {PRIORITY_TIERS.map((tier) => (
-                    <option key={tier.value} value={tier.value}>
-                      {tier.label}
+                  {PRIORITY_TIER_IDS.map((tier) => (
+                    <option key={tier} value={tier}>
+                      {translateStatus(tier, lang)}
                     </option>
                   ))}
                 </select>
               </label>
               <Field
-                label="Time allocation % (optional)"
+                label={t('Phân bổ thời gian % (tùy chọn)', 'Time allocation % (optional)')}
                 name="timeAllocationWeight"
                 type="number"
                 min={0}
                 max={100}
-                placeholder="e.g. 60"
+                placeholder="VD: 50"
               />
             </div>
             <div className="gw-form-row">
               <Field
-                label="Category / domain (optional)"
+                label={t('Lĩnh vực (tùy chọn)', 'Category (optional)')}
                 name="category"
-                placeholder="e.g. Career, Health, Startup"
+                placeholder={t('VD: Khởi nghiệp, Sức khỏe, Học tập', 'e.g. Startup, Health, Study')}
                 maxLength={80}
               />
-              <Field label="Target date (optional)" name="targetDate" type="date" />
+              <Field
+                label={t('Ngày mục tiêu (tùy chọn)', 'Target date (optional)')}
+                name="targetDate"
+                type="date"
+              />
             </div>
             <div className="modal__actions">
               <Button type="button" variant="quiet" onClick={onClose}>
-                Cancel
+                {t('Hủy', 'Cancel')}
               </Button>
-              <Button disabled={busy}>{busy ? 'Saving…' : 'Save Goal'}</Button>
+              <Button disabled={busy}>
+                {busy ? t('Đang lưu…', 'Saving…') : t('Lưu Mục tiêu', 'Save Goal')}
+              </Button>
             </div>
           </form>
         </Modal>
       )}
 
       {modal === 'milestone' && (
-        <Modal title="Add a Milestone" onClose={onClose}>
+        <Modal title={t('Thêm Cột mốc kiểm chứng', 'Add a Milestone')} onClose={onClose}>
           <form className="form-stack" onSubmit={onSubmitMilestone}>
             <Field
-              label="Milestone title"
+              label={t('Tên cột mốc', 'Milestone title')}
               name="title"
-              placeholder="e.g. MVP usable, First 5 users, Exam revision complete"
+              placeholder={t(
+                'VD: Hoàn thiện bản MVP dùng được, Đạt 20 người dùng thử',
+                'e.g. MVP usable, First 20 beta users',
+              )}
               required
               maxLength={160}
               autoFocus
             />
             <label className="field">
-              <span>Parent (Goal or Project)</span>
+              <span>{t('Thuộc Mục tiêu hoặc Dự án', 'Parent (Goal or Project)')}</span>
               <select
                 name="parentRef"
                 value={milestoneParent}
@@ -176,19 +191,19 @@ export function GoalModals({
                 required
               >
                 {activeGoals.length > 0 && (
-                  <optgroup label="Goals">
+                  <optgroup label={t('Mục tiêu', 'Goals')}>
                     {activeGoals.map((g) => (
                       <option key={g.id} value={`goal:${g.id}`}>
-                        Goal: {g.title}
+                        {t('Mục tiêu', 'Goal')}: {g.title}
                       </option>
                     ))}
                   </optgroup>
                 )}
                 {activeProjects.length > 0 && (
-                  <optgroup label="Projects">
+                  <optgroup label={t('Dự án', 'Projects')}>
                     {activeProjects.map((pr) => (
                       <option key={pr.id} value={`project:${pr.id}`}>
-                        Project: {pr.name}
+                        {t('Dự án', 'Project')}: {pr.name}
                       </option>
                     ))}
                   </optgroup>
@@ -196,23 +211,30 @@ export function GoalModals({
               </select>
             </label>
             <Field
-              label="Completion criteria (optional)"
+              label={t('Điều kiện hoàn thành (tùy chọn)', 'Completion criteria (optional)')}
               name="completionCriteria"
-              placeholder="Verifiable condition proving this checkpoint is met"
+              placeholder={t(
+                'Bằng chứng cụ thể xác nhận đã vượt qua cột mốc này',
+                'Verifiable proof this checkpoint is met',
+              )}
               maxLength={2000}
             />
             <TextArea
-              label="Description (optional)"
+              label={t('Mô tả thêm (tùy chọn)', 'Description (optional)')}
               name="description"
-              placeholder="Additional notes about this checkpoint"
+              placeholder={t('Ghi chú bổ sung cho cột mốc', 'Additional notes about this checkpoint')}
             />
-            <Field label="Target date (optional)" name="targetDate" type="date" />
+            <Field
+              label={t('Ngày mục tiêu (tùy chọn)', 'Target date (optional)')}
+              name="targetDate"
+              type="date"
+            />
             <div className="modal__actions">
               <Button type="button" variant="quiet" onClick={onClose}>
-                Cancel
+                {t('Hủy', 'Cancel')}
               </Button>
               <Button disabled={busy || (!activeGoals.length && !activeProjects.length)}>
-                Add Milestone
+                {t('Thêm Cột mốc', 'Add Milestone')}
               </Button>
             </div>
           </form>
@@ -220,38 +242,43 @@ export function GoalModals({
       )}
 
       {modal === 'action' && (
-        <Modal title="Add an Action" onClose={onClose}>
+        <Modal title={t('Thêm Hành động / Công việc', 'Add an Action')} onClose={onClose}>
           <form className="form-stack" onSubmit={onSubmitAction}>
             <Field
-              label="Action"
+              label={t('Tên công việc', 'Action')}
               name="title"
-              placeholder="e.g. Write preprocessing script, Buy network cable"
+              placeholder={t(
+                'VD: Viết slide demo, Họp đột xuất 15h, Mua dây mạng',
+                'e.g. Draft demo slides, Team sync at 3pm',
+              )}
               required
               maxLength={160}
               autoFocus
             />
             <label className="field">
-              <span>Belongs to (optional)</span>
+              <span>{t('Gắn với (tùy chọn)', 'Belongs to (optional)')}</span>
               <select
                 name="parentRef"
                 value={actionParent}
                 onChange={(e) => setActionParent(e.target.value)}
               >
-                <option value="">Standalone Action (no Goal or Project)</option>
+                <option value="">
+                  {t('Công việc lẻ (không thuộc Mục tiêu hay Dự án)', 'Standalone Action (no Goal or Project)')}
+                </option>
                 {activeProjects.length > 0 && (
-                  <optgroup label="Projects (Deliverable work)">
+                  <optgroup label={t('Dự án (Công việc bàn giao)', 'Projects (Deliverable work)')}>
                     {activeProjects.map((pr) => (
                       <option key={pr.id} value={`project:${pr.id}`}>
-                        Project: {pr.name}
+                        {t('Dự án', 'Project')}: {pr.name}
                       </option>
                     ))}
                   </optgroup>
                 )}
                 {activeGoals.length > 0 && (
-                  <optgroup label="Direct Goal Actions (Habits & maintenance)">
+                  <optgroup label={t('Hành động trực tiếp của Mục tiêu (Thói quen / duy trì)', 'Direct Goal Actions (Habits & maintenance)')}>
                     {activeGoals.map((g) => (
                       <option key={g.id} value={`goal:${g.id}`}>
-                        Goal: {g.title}
+                        {t('Mục tiêu', 'Goal')}: {g.title}
                       </option>
                     ))}
                   </optgroup>
@@ -260,47 +287,47 @@ export function GoalModals({
             </label>
             <div className="gw-form-row">
               <label className="field">
-                <span>Priority</span>
+                <span>{t('Mức ưu tiên', 'Priority')}</span>
                 <select name="priority" defaultValue="MEDIUM">
-                  {ACTION_PRIORITIES.map((p) => (
-                    <option key={p.value} value={p.value}>
-                      {p.label}
+                  {ACTION_PRIORITY_IDS.map((pr) => (
+                    <option key={pr} value={pr}>
+                      {translateStatus(pr, lang)}
                     </option>
                   ))}
                 </select>
               </label>
               <label className="field">
-                <span>Recurrence (optional)</span>
+                <span>{t('Lặp lại (tùy chọn)', 'Recurrence (optional)')}</span>
                 <select name="recurrenceRule" defaultValue="">
-                  <option value="">One-time</option>
-                  <option value="DAILY">Daily</option>
-                  <option value="WEEKLY">Weekly</option>
-                  <option value="MONTHLY">Monthly</option>
+                  <option value="">{t('Một lần', 'One-time')}</option>
+                  <option value="DAILY">{t('Hằng ngày', 'Daily')}</option>
+                  <option value="WEEKLY">{t('Hằng tuần', 'Weekly')}</option>
+                  <option value="MONTHLY">{t('Hằng tháng', 'Monthly')}</option>
                 </select>
               </label>
             </div>
             <div className="gw-form-row">
-              <Field label="Due date (optional)" name="dueDate" type="date" />
-              <Field label="Scheduled date (optional)" name="scheduledDate" type="date" />
+              <Field label={t('Hạn chót (tùy chọn)', 'Due date (optional)')} name="dueDate" type="date" />
+              <Field label={t('Ngày dự kiến làm (tùy chọn)', 'Scheduled date (optional)')} name="scheduledDate" type="date" />
             </div>
             <Field
-              label="Estimated duration in minutes (optional)"
+              label={t('Thời lượng ước tính theo phút (tùy chọn)', 'Estimated duration in minutes (optional)')}
               name="estimatedDurationMinutes"
               type="number"
               min={1}
               max={1440}
-              placeholder="e.g. 45"
+              placeholder="VD: 45"
             />
             <TextArea
-              label="Notes (optional)"
+              label={t('Ghi chú (tùy chọn)', 'Notes (optional)')}
               name="description"
-              placeholder="Helpful details or steps"
+              placeholder={t('Các bước nhỏ hoặc ngữ cảnh cần nhớ', 'Helpful details or steps')}
             />
             <div className="modal__actions">
               <Button type="button" variant="quiet" onClick={onClose}>
-                Cancel
+                {t('Hủy', 'Cancel')}
               </Button>
-              <Button disabled={busy}>Add Action</Button>
+              <Button disabled={busy}>{t('Thêm công việc', 'Add Action')}</Button>
             </div>
           </form>
         </Modal>
@@ -308,41 +335,42 @@ export function GoalModals({
 
       {modal === 'execution' && executionAction && (
         <Modal
-          title={`Log execution · ${executionAction.title}`}
+          title={`${t('Ghi nhận thực thi', 'Log execution')} · ${executionAction.title}`}
           onClose={onClose}
         >
           <form className="form-stack" onSubmit={onSubmitExecution}>
             {executionData?.executionNote && (
               <p className="inline-success">
-                Existing note: {executionData.executionNote}
+                {t('Ghi chú gần nhất', 'Existing note')}: {executionData.executionNote}
               </p>
             )}
             <Field
-              label="Started at"
+              label={t('Bắt đầu lúc', 'Started at')}
               name="actualStartedAt"
               type="datetime-local"
               defaultValue={localDateTimeInput(executionData?.actualStartedAt)}
             />
             <Field
-              label="Completed at"
+              label={t('Hoàn thành lúc', 'Completed at')}
               name="actualCompletedAt"
               type="datetime-local"
-              defaultValue={localDateTimeInput(
-                executionData?.actualCompletedAt,
-              )}
+              defaultValue={localDateTimeInput(executionData?.actualCompletedAt)}
             />
             <TextArea
-              label="Execution note"
+              label={t('Ghi chú kết quả thực thi', 'Execution note')}
               name="executionNote"
-              placeholder="What happened while working on this action?"
+              placeholder={t(
+                'Điều gì đã diễn ra thuận lợi hoặc còn vướng mắc?',
+                'What happened while working on this action?',
+              )}
               defaultValue={executionData?.executionNote ?? ''}
             />
             <div className="modal__actions">
               <Button type="button" variant="quiet" onClick={onClose}>
-                Cancel
+                {t('Hủy', 'Cancel')}
               </Button>
               <Button disabled={busy}>
-                {busy ? 'Saving…' : 'Save execution'}
+                {busy ? t('Đang lưu…', 'Saving…') : t('Lưu ghi nhận', 'Save execution')}
               </Button>
             </div>
           </form>

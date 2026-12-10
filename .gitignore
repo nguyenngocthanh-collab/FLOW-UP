@@ -8,6 +8,10 @@ coverage/
 !.env.example
 .DS_Store
 data/
+# Keep the graph available to the local MCP server; ignore Graphify's local cache and paths.
+graphify-out/*
+!graphify-out/
+!graphify-out/graph.json
 *.db
 *.db-wal
 *.db-shm

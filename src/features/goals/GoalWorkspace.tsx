@@ -9,6 +9,7 @@ import {
 } from 'react';
 import { Modal } from '../../components/ui/Modal';
 import { formatDateLabel } from '../../lib/format';
+import { translateRecurrence, translateStatus, useI18n } from '../../lib/i18n';
 import type {
   Action,
   ActionPriority,
@@ -158,6 +159,7 @@ export interface GoalWorkspaceProps {
   onDuplicateAction: (action: Action) => Promise<void>;
   onDeleteAction: (actionId: string) => Promise<void>;
   onOpenExecution: (action: Action) => Promise<void>;
+  onBreakdownWithAI?: (goalTitle: string) => void;
 
   busy: boolean;
 }
@@ -199,7 +201,6 @@ const TIER_LABEL: Record<GoalPriorityTier, string> = {
   SOMEDAY: 'Someday',
 };
 
-const statusLabel = (v: string) => v.toLowerCase().replaceAll('_', ' ');
 const keyOf = (kind: ItemKind, id: string) => `${kind}:${id}`;
 
 function Popover({
@@ -294,6 +295,7 @@ function MenuItem({
 }
 
 export function GoalWorkspace(p: GoalWorkspaceProps) {
+  const { lang, t } = useI18n();
   const [filter, setFilter] = usePersisted<FilterView>(LS.filter, 'all');
   const [collapsed, setCollapsed] = usePersisted<string[]>(LS.collapsed, []);
   const [drafts, setDrafts] = usePersisted<Record<string, Draft>>(LS.drafts, {});
@@ -845,26 +847,26 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
             {a.title}
           </span>
           <span className="gw-card-meta">
-            <span className={`gw-pill-kind action`}>Action</span>
+            <span className={`gw-pill-kind action`}>{t('Hành động', 'Action')}</span>
             {a.recurrenceRule && (
-              <span className="gw-pill-recur">↻ {a.recurrenceRule.toLowerCase()}</span>
+              <span className="gw-pill-recur">↻ {translateRecurrence(a.recurrenceRule, lang)}</span>
             )}
             {(a.priority === 'HIGH' || a.priority === 'URGENT') && (
               <span className={`gw-pill-prio ${a.priority.toLowerCase()}`}>
-                {a.priority.toLowerCase()}
+                {translateStatus(a.priority, lang)}
               </span>
             )}
-            {a.dueDate && <span>Due {formatDateLabel(a.dueDate)}</span>}
-            {a.scheduledDate && <span>Plan {formatDateLabel(a.scheduledDate)}</span>}
-            {a.estimatedDurationMinutes && <span>{a.estimatedDurationMinutes}m</span>}
-            <span>{statusLabel(a.status)}</span>
+            {a.dueDate && <span>{t('Hạn', 'Due')} {formatDateLabel(a.dueDate, '', lang)}</span>}
+            {a.scheduledDate && <span>{t('Lịch', 'Plan')} {formatDateLabel(a.scheduledDate, '', lang)}</span>}
+            {a.estimatedDurationMinutes && <span>{a.estimatedDurationMinutes}{t('p', 'm')}</span>}
+            <span>{translateStatus(a.status, lang)}</span>
           </span>
         </button>
-        <Kebab label={`Options for ${a.title}`}>
+        <Kebab label={`${t('Tùy chọn cho', 'Options for')} ${a.title}`}>
           {(close) => (
             <>
               <MenuItem close={close} onClick={() => selectItem({ kind: 'action', id: a.id })}>
-                Edit & details
+                {t('Sửa & chi tiết', 'Edit & details')}
               </MenuItem>
               <MenuItem
                 close={close}
@@ -872,21 +874,13 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
                   void p.onUpdateActionStatus(a, done ? 'TODO' : 'COMPLETED')
                 }
               >
-                {done ? 'Reopen as to do' : 'Mark completed'}
-              </MenuItem>
-              <MenuItem
-                close={close}
-                onClick={() => {
-                  selectItem({ kind: 'action', id: a.id });
-                }}
-              >
-                Reschedule
+                {done ? t('Mở lại cần làm', 'Reopen as to do') : t('Đánh dấu hoàn thành', 'Mark completed')}
               </MenuItem>
               <MenuItem
                 close={close}
                 onClick={() => setMoveDialog({ kind: 'action', item: a })}
               >
-                Move…
+                {t('Di chuyển…', 'Move…')}
               </MenuItem>
               {(a.projectId || a.goalId) && (
                 <MenuItem
@@ -895,24 +889,24 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
                     void moveAction(a, { projectId: null, goalId: null })
                   }
                 >
-                  Make standalone
+                  {t('Chuyển thành việc lẻ', 'Make standalone')}
                 </MenuItem>
               )}
               <MenuItem close={close} onClick={() => void p.onDuplicateAction(a)}>
-                Duplicate
+                {t('Nhân bản', 'Duplicate')}
               </MenuItem>
               <div className="gw-menu-divider" />
               <MenuItem
                 close={close}
                 danger
                 onClick={() => {
-                  if (confirm(`Delete action "${a.title}"?`)) {
+                  if (confirm(t(`Xóa công việc "${a.title}"?`, `Delete action "${a.title}"?`))) {
                     void p.onDeleteAction(a.id);
                     if (isSel) setSelection(null);
                   }
                 }}
               >
-                Delete
+                {t('Xóa', 'Delete')}
               </MenuItem>
             </>
           )}
@@ -951,36 +945,36 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
         >
           <span className={`gw-card-title ${done ? 'struck' : ''}`}>{m.title}</span>
           <span className="gw-card-meta">
-            <span className="gw-pill-kind milestone">Milestone</span>
-            <span>{statusLabel(m.status)}</span>
-            {m.targetDate && <span>Target {formatDateLabel(m.targetDate)}</span>}
+            <span className="gw-pill-kind milestone">{t('Cột mốc', 'Milestone')}</span>
+            <span>{translateStatus(m.status, lang)}</span>
+            {m.targetDate && <span>{t('Mốc', 'Target')} {formatDateLabel(m.targetDate, '', lang)}</span>}
             {m.completionCriteria && <span>· {m.completionCriteria}</span>}
           </span>
         </button>
-        <Kebab label={`Options for ${m.title}`}>
+        <Kebab label={`${t('Tùy chọn cho', 'Options for')} ${m.title}`}>
           {(close) => (
             <>
               <MenuItem close={close} onClick={() => selectItem({ kind: 'milestone', id: m.id })}>
-                Edit & details
+                {t('Sửa & chi tiết', 'Edit & details')}
               </MenuItem>
               <MenuItem close={close} onClick={() => setMoveDialog({ kind: 'milestone', item: m })}>
-                Change parent…
+                {t('Đổi mục cha…', 'Change parent…')}
               </MenuItem>
               <MenuItem close={close} onClick={() => void p.onToggleMilestone(m)}>
-                {done ? 'Reopen milestone' : 'Mark completed'}
+                {done ? t('Mở lại cột mốc', 'Reopen milestone') : t('Đánh dấu đạt', 'Mark completed')}
               </MenuItem>
               <div className="gw-menu-divider" />
               <MenuItem
                 close={close}
                 danger
                 onClick={() => {
-                  if (confirm(`Delete milestone "${m.title}"?`)) {
+                  if (confirm(t(`Xóa cột mốc "${m.title}"?`, `Delete milestone "${m.title}"?`))) {
                     void p.onDeleteMilestone(m.id);
                     if (isSel) setSelection(null);
                   }
                 }}
               >
-                Delete
+                {t('Xóa', 'Delete')}
               </MenuItem>
             </>
           )}
@@ -1027,41 +1021,41 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
             <span className="gw-card-title">{pr.name}</span>
             <span className="gw-card-meta">
               <span className="gw-pill-kind project">
-                {pr.goalId ? 'Project' : 'Independent Project'}
+                {pr.goalId ? t('Dự án', 'Project') : t('Dự án độc lập', 'Independent Project')}
               </span>
-              <span>{statusLabel(pr.status)}</span>
-              {pr.deadline && <span>Due {formatDateLabel(pr.deadline)}</span>}
+              <span>{translateStatus(pr.status, lang)}</span>
+              {pr.deadline && <span>{t('Hạn', 'Due')} {formatDateLabel(pr.deadline, '', lang)}</span>}
               <span>
-                {doneActions}/{pActions.length} actions
+                {doneActions}/{pActions.length} {t('việc', 'actions')}
               </span>
-              {pMilestones.length > 0 && <span>{pMilestones.length} milestones</span>}
+              {pMilestones.length > 0 && <span>{pMilestones.length} {t('cột mốc', 'milestones')}</span>}
             </span>
           </button>
-          <Kebab label={`Options for ${pr.name}`}>
+          <Kebab label={`${t('Tùy chọn cho', 'Options for')} ${pr.name}`}>
             {(close) => (
               <>
                 <MenuItem close={close} onClick={() => selectItem({ kind: 'project', id: pr.id })}>
-                  Edit & details
+                  {t('Sửa & chi tiết', 'Edit & details')}
                 </MenuItem>
                 <MenuItem
                   close={close}
                   onClick={() => p.onOpenCreateAction({ projectId: pr.id })}
                 >
-                  Add Action
+                  {t('Thêm Công việc', 'Add Action')}
                 </MenuItem>
                 <MenuItem
                   close={close}
                   onClick={() => p.onOpenCreateMilestone({ projectId: pr.id })}
                 >
-                  Add Milestone
+                  {t('Thêm Cột mốc', 'Add Milestone')}
                 </MenuItem>
                 <div className="gw-menu-divider" />
                 <MenuItem close={close} onClick={() => setMoveDialog({ kind: 'project', item: pr })}>
-                  Move to another Goal…
+                  {t('Chuyển sang Mục tiêu khác…', 'Move to another Goal…')}
                 </MenuItem>
                 {pr.goalId && (
                   <MenuItem close={close} onClick={() => void moveProject(pr, null)}>
-                    Remove Goal association
+                    {t('Tách thành dự án độc lập', 'Remove Goal association')}
                   </MenuItem>
                 )}
                 <MenuItem
@@ -1072,7 +1066,7 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
                     })
                   }
                 >
-                  {pr.status === 'COMPLETED' ? 'Reopen Project' : 'Mark Completed'}
+                  {pr.status === 'COMPLETED' ? t('Mở lại Dự án', 'Reopen Project') : t('Đánh dấu hoàn thành', 'Mark Completed')}
                 </MenuItem>
                 <MenuItem
                   close={close}
@@ -1081,7 +1075,7 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
                     if (isSel) setSelection(null);
                   }}
                 >
-                  Archive
+                  {t('Lưu trữ', 'Archive')}
                 </MenuItem>
                 <MenuItem
                   close={close}
@@ -1089,7 +1083,10 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
                   onClick={() => {
                     if (
                       confirm(
-                        `Delete project "${pr.name}"? Its actions will become standalone and will not be destroyed.`,
+                        t(
+                          `Xóa dự án "${pr.name}"? Các công việc bên trong sẽ chuyển thành việc lẻ, không bị mất.`,
+                          `Delete project "${pr.name}"? Its actions will become standalone and will not be destroyed.`,
+                        ),
                       )
                     ) {
                       void p.onDeleteProject(pr.id);
@@ -1097,7 +1094,7 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
                     }
                   }}
                 >
-                  Delete
+                  {t('Xóa', 'Delete')}
                 </MenuItem>
               </>
             )}
@@ -1153,47 +1150,57 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
             <div className="gw-card-title-row">
               <span className="gw-card-title">{g.title}</span>
               <span className={`gw-tier-badge ${(g.priorityTier ?? 'TIER_1').toLowerCase()}`}>
-                {TIER_LABEL[g.priorityTier ?? 'TIER_1']}
+                {translateStatus(g.priorityTier ?? 'TIER_1', lang)}
               </span>
               {g.timeAllocationWeight != null && (
                 <span className="gw-weight-pill">{g.timeAllocationWeight}%</span>
               )}
+              {gProjects.length === 0 && gMilestones.length === 0 && gDirectActions.length === 0 && (
+                <span className="gw-weight-pill" style={{ background: 'var(--accent-amber-soft)', color: 'var(--accent-amber)' }}>
+                  {t('Mới là dự định', 'Intention only')}
+                </span>
+              )}
             </div>
             <span className="gw-card-meta">
-              <span className="gw-pill-kind goal">Goal</span>
-              <span>{statusLabel(g.status)}</span>
+              <span className="gw-pill-kind goal">{t('Mục tiêu', 'Goal')}</span>
+              <span>{translateStatus(g.status, lang)}</span>
               {g.category && <span>· {g.category}</span>}
-              {g.targetDate && <span>· Target {formatDateLabel(g.targetDate)}</span>}
+              {g.targetDate && <span>· {t('Mốc', 'Target')} {formatDateLabel(g.targetDate, '', lang)}</span>}
               <span>
-                · {gProjects.length} projects · {doneMilestones}/{gMilestones.length} milestones ·{' '}
-                {doneActions}/{allGActions.length} actions
+                · {gProjects.length} {t('dự án', 'projects')} · {doneMilestones}/{gMilestones.length} {t('cột mốc', 'milestones')} ·{' '}
+                {doneActions}/{allGActions.length} {t('việc', 'actions')}
               </span>
             </span>
           </button>
-          <Kebab label={`Options for ${g.title}`}>
+          <Kebab label={`${t('Tùy chọn cho', 'Options for')} ${g.title}`}>
             {(close) => (
               <>
                 <MenuItem close={close} onClick={() => selectItem({ kind: 'goal', id: g.id })}>
-                  Edit & details
+                  {t('Sửa & chi tiết', 'Edit & details')}
                 </MenuItem>
                 <MenuItem
                   close={close}
                   onClick={() => p.onOpenCreateProject({ goalId: g.id })}
                 >
-                  Add Project
+                  {t('Thêm Dự án', 'Add Project')}
                 </MenuItem>
                 <MenuItem
                   close={close}
                   onClick={() => p.onOpenCreateAction({ goalId: g.id })}
                 >
-                  Add direct Action
+                  {t('Thêm Hành động trực tiếp', 'Add direct Action')}
                 </MenuItem>
                 <MenuItem
                   close={close}
                   onClick={() => p.onOpenCreateMilestone({ goalId: g.id })}
                 >
-                  Add Milestone
+                  {t('Thêm Cột mốc', 'Add Milestone')}
                 </MenuItem>
+                {p.onBreakdownWithAI && (
+                  <MenuItem close={close} onClick={() => p.onBreakdownWithAI?.(g.title)}>
+                    ✦ {t('Nhờ AI rã kế hoạch', 'Break down with AI')}
+                  </MenuItem>
+                )}
                 <div className="gw-menu-divider" />
                 <MenuItem
                   close={close}
@@ -1209,7 +1216,7 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
                     void p.onUpdateGoal(g.id, { priorityTier: next });
                   }}
                 >
-                  Cycle priority tier ({TIER_LABEL[g.priorityTier]})
+                  {t('Đổi hạng ưu tiên', 'Cycle priority tier')}
                 </MenuItem>
                 <MenuItem
                   close={close}
@@ -1219,7 +1226,7 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
                     })
                   }
                 >
-                  {g.status === 'ACTIVE' ? 'Put on hold' : 'Set active'}
+                  {g.status === 'ACTIVE' ? t('Tạm dừng', 'Put on hold') : t('Kích hoạt lại', 'Set active')}
                 </MenuItem>
                 <MenuItem
                   close={close}
@@ -1228,7 +1235,7 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
                     if (isSel) setSelection(null);
                   }}
                 >
-                  Archive
+                  {t('Lưu trữ', 'Archive')}
                 </MenuItem>
                 <MenuItem
                   close={close}
@@ -1236,7 +1243,10 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
                   onClick={() => {
                     if (
                       confirm(
-                        `Delete goal "${g.title}"? Its projects will become independent and will not be deleted.`,
+                        t(
+                          `Xóa mục tiêu "${g.title}"? Các dự án con sẽ trở thành dự án độc lập, không bị mất.`,
+                          `Delete goal "${g.title}"? Its projects will become independent and will not be deleted.`,
+                        ),
                       )
                     ) {
                       void p.onDeleteGoal(g.id);
@@ -1244,7 +1254,7 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
                     }
                   }}
                 >
-                  Delete
+                  {t('Xóa', 'Delete')}
                 </MenuItem>
               </>
             )}
@@ -1259,9 +1269,24 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
             {gProjects.length === 0 &&
               gMilestones.length === 0 &&
               gDirectActions.length === 0 && (
-                <p className="gw-muted-note">
-                  No projects, milestones, or direct actions under this Goal yet. Drag items here or use ••• to add.
-                </p>
+                <div className="gw-muted-note" style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', justifyContent: 'space-between' }}>
+                  <span>
+                    {t(
+                      'Mục tiêu này mới dừng ở dự định — chưa có bước hành động thực tế nào.',
+                      'This Goal is still an intention — no projects or concrete actions yet.',
+                    )}
+                  </span>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button type="button" className="gw-chip-btn" onClick={() => p.onOpenCreateAction({ goalId: g.id })}>
+                      + {t('Thêm việc đầu tiên', 'First action')}
+                    </button>
+                    {p.onBreakdownWithAI && (
+                      <button type="button" className="gw-chip-btn" onClick={() => p.onBreakdownWithAI?.(g.title)}>
+                        ✦ {t('Nhờ AI rã việc', 'AI breakdown')}
+                      </button>
+                    )}
+                  </div>
+                </div>
               )}
           </div>
         )}
@@ -1295,9 +1320,12 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
     <main className="goal-workspace">
       <header className="gw-topbar">
         <div className="gw-heading">
-          <h1>Goal Workspace</h1>
+          <h1>{t('Cây Mục tiêu & Dự án', 'Goals & Projects')}</h1>
           <p>
-            Desired outcomes, deliverable projects, verifiable checkpoints, and executable actions — without rigid nesting.
+            {t(
+              'Kéo thả để sắp xếp linh hoạt giữa Mục tiêu lớn, Dự án độc lập, Cột mốc kiểm chứng và Công việc lẻ.',
+              'Organize big outcomes, independent projects, verifiable milestones, and standalone actions with drag-and-drop.',
+            )}
           </p>
         </div>
 
@@ -1307,8 +1335,8 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search goals, projects, actions…"
-              aria-label="Search workspace"
+              placeholder={t('Tìm mục tiêu, dự án, công việc…', 'Search goals, projects, actions…')}
+              aria-label={t('Tìm trong không gian', 'Search workspace')}
             />
           </div>
 
@@ -1320,7 +1348,7 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
               aria-expanded={createMenuOpen}
               onClick={() => setCreateMenuOpen((o) => !o)}
             >
-              ＋ Create
+              ＋ {t('Tạo mới', 'Create')}
             </button>
             <Popover
               open={createMenuOpen}
@@ -1334,8 +1362,8 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
                   p.onOpenCreateGoal();
                 }}
               >
-                <strong>◎ Goal</strong>
-                <small>A meaningful future outcome or life state</small>
+                <strong>◎ {t('Mục tiêu (Goal)', 'Goal')}</strong>
+                <small>{t('Đích đến dài hạn hoặc kết quả quan trọng', 'A meaningful future outcome or life state')}</small>
               </button>
               <button
                 type="button"
@@ -1344,8 +1372,8 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
                   p.onOpenCreateProject(contextParent);
                 }}
               >
-                <strong>▦ Project</strong>
-                <small>A bounded deliverable (with or without a Goal)</small>
+                <strong>▦ {t('Dự án (Project)', 'Project')}</strong>
+                <small>{t('Gói bàn giao có hạn chót (thuộc Mục tiêu hoặc Độc lập)', 'A bounded deliverable (with or without a Goal)')}</small>
               </button>
               <button
                 type="button"
@@ -1354,8 +1382,8 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
                   p.onOpenCreateAction(contextParent);
                 }}
               >
-                <strong>✓ Action</strong>
-                <small>Executable step, recurring habit, or standalone task</small>
+                <strong>✓ {t('Hành động / Công việc', 'Action')}</strong>
+                <small>{t('Bước thực thi, thói quen lặp lại hoặc việc đột xuất', 'Executable step, recurring habit, or standalone task')}</small>
               </button>
               <button
                 type="button"
@@ -1365,8 +1393,8 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
                   p.onOpenCreateMilestone(contextParent);
                 }}
               >
-                <strong>◇ Milestone</strong>
-                <small>Verifiable checkpoint inside a Goal or Project</small>
+                <strong>◇ {t('Cột mốc (Milestone)', 'Milestone')}</strong>
+                <small>{t('Điểm kiểm chứng hoàn thành trong Mục tiêu hoặc Dự án', 'Verifiable checkpoint inside a Goal or Project')}</small>
               </button>
             </Popover>
           </div>
@@ -1375,18 +1403,18 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
 
       {/* Filter & Allocation Bar */}
       <div className="gw-filter-bar">
-        <div className="gw-filter-pills" role="tablist" aria-label="Explorer scope">
+        <div className="gw-filter-pills" role="tablist" aria-label={t('Bộ lọc phạm vi', 'Explorer scope')}>
           {(
             [
-              { id: 'all', label: 'All' },
-              { id: 'goals', label: `Goals (${activeGoals.length})` },
+              { id: 'all', label: t('Tất cả', 'All') },
+              { id: 'goals', label: `${t('Mục tiêu', 'Goals')} (${activeGoals.length})` },
               {
                 id: 'independent-projects',
-                label: `Independent Projects (${activeProjects.filter((pr) => !pr.goalId).length})`,
+                label: `${t('Dự án độc lập', 'Independent Projects')} (${activeProjects.filter((pr) => !pr.goalId).length})`,
               },
               {
                 id: 'standalone-actions',
-                label: `Standalone Actions (${activeActions.filter((a) => !a.projectId && !a.goalId).length})`,
+                label: `${t('Công việc lẻ', 'Standalone Actions')} (${activeActions.filter((a) => !a.projectId && !a.goalId).length})`,
               },
             ] as const
           ).map((tab) => (
@@ -1407,16 +1435,16 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
           {totalAllocationWeight > 0 && (
             <span
               className={`gw-alloc-summary ${totalAllocationWeight > 100 ? 'over' : ''}`}
-              title="Sum of time allocation weights across active Goals"
+              title={t('Tổng % phân bổ thời gian cho các Mục tiêu đang chạy', 'Sum of time allocation weights across active Goals')}
             >
-              Focus allocation: {totalAllocationWeight}%
+              {t('Phân bổ trọng tâm', 'Focus allocation')}: {totalAllocationWeight}%
             </span>
           )}
           <button
             type="button"
             className="gw-icon-button"
-            title="Expand all"
-            aria-label="Expand all"
+            title={t('Mở rộng tất cả', 'Expand all')}
+            aria-label={t('Mở rộng tất cả', 'Expand all')}
             onClick={expandAll}
           >
             ＋
@@ -1424,8 +1452,8 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
           <button
             type="button"
             className="gw-icon-button"
-            title="Collapse all"
-            aria-label="Collapse all"
+            title={t('Thu gọn tất cả', 'Collapse all')}
+            aria-label={t('Thu gọn tất cả', 'Collapse all')}
             onClick={collapseAll}
           >
             −
@@ -1513,15 +1541,15 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
                 >
                   <div className="gw-zone-head">
                     <div>
-                      <h3>Independent Projects</h3>
-                      <small>Concrete deliverables without a Goal (e.g. exams, short-term sprints)</small>
+                      <h3>{t('Dự án độc lập', 'Independent Projects')}</h3>
+                      <small>{t('Các đầu việc bàn giao ngắn hạn không cần gắn vào Mục tiêu lớn (VD: ôn thi, sự kiện)', 'Concrete deliverables without a Goal (e.g. exams, short-term sprints)')}</small>
                     </div>
                     <button
                       type="button"
                       className="gw-chip-btn"
                       onClick={() => p.onOpenCreateProject({ goalId: null })}
                     >
-                      + Project
+                      + {t('Dự án', 'Project')}
                     </button>
                   </div>
                   {independentProjects.length > 0 ? (
@@ -1530,7 +1558,7 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
                     </div>
                   ) : (
                     <p className="gw-muted-note">
-                      No independent projects. Create one above or drag a Project here to detach it from its Goal.
+                      {t('Chưa có dự án độc lập nào. Tạo mới hoặc kéo một Dự án vào đây để tách khỏi Mục tiêu.', 'No independent projects. Create one above or drag a Project here to detach it from its Goal.')}
                     </p>
                   )}
                 </section>
@@ -1543,8 +1571,8 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
                 >
                   <div className="gw-zone-head">
                     <div>
-                      <h3>Standalone Actions</h3>
-                      <small>Errands, sudden obligations, and quick tasks without a Project or Goal</small>
+                      <h3>{t('Công việc lẻ & Đột xuất', 'Standalone Actions')}</h3>
+                      <small>{t('Việc lặt vặt, lịch họp phát sinh hoặc nhiệm vụ đơn lẻ không thuộc Dự án hay Mục tiêu', 'Errands, sudden obligations, and quick tasks without a Project or Goal')}</small>
                     </div>
                     <span className="gw-zone-count">{standaloneActions.length}</span>
                   </div>
@@ -1562,14 +1590,14 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
                       id="gw-quick-input"
                       value={quickTitle}
                       onChange={(e) => setQuickTitle(e.target.value)}
-                      placeholder="Add a standalone action and press Enter…"
+                      placeholder={t('Nhập nhanh một việc lẻ rồi bấm Enter…', 'Add a standalone action and press Enter…')}
                     />
                     <button
                       type="submit"
                       className="gw-button"
                       disabled={!quickTitle.trim() || p.busy}
                     >
-                      Add
+                      {t('Thêm', 'Add')}
                     </button>
                   </form>
                   {standaloneActions.length > 0 ? (
@@ -1578,7 +1606,7 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
                     </div>
                   ) : (
                     <p className="gw-muted-note">
-                      No standalone actions yet. Add one above or drag any Action here to detach it.
+                      {t('Chưa có việc lẻ nào. Nhập ở ô trên hoặc kéo một Công việc vào đây.', 'No standalone actions yet. Add one above or drag any Action here to detach it.')}
                     </p>
                   )}
                 </section>
@@ -1595,7 +1623,7 @@ export function GoalWorkspace(p: GoalWorkspaceProps) {
                 className="gw-button gw-inspector-close"
                 onClick={() => setSelection(null)}
               >
-                ← Close inspector
+                ← {t('Đóng bảng chi tiết', 'Close inspector')}
               </button>
             </div>
 

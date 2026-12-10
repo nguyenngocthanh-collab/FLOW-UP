@@ -9,6 +9,7 @@ describe("B10 goal discovery adapters", () => {
     const proposal = { summary: "A small plan", items: [
       { id: "root", type: "GOAL", title: "Learn Spanish", description: "", targetDate: null, parentItemId: null, rationale: "User outcome" },
       { id: "step", type: "MILESTONE", title: "Finish basics", description: "", targetDate: null, parentItemId: "root", rationale: "Checkpoint" },
+      { id: "kpi", type: "MEASUREMENT", title: "Practice hours", description: "", targetDate: null, parentItemId: "root", rationale: "Metric", valueType: "NUMBER", unit: "hours", targetValue: 10 },
     ] };
     expect(await validator.validate("GOAL_TREE_PROPOSAL", proposal)).toMatchObject({ valid: true, value: { provenance: "AI_PROPOSED" } });
     expect(await validator.validate("GOAL_TREE_PROPOSAL", { ...proposal, items: [{ ...proposal.items[1], parentItemId: "missing" }] })).toMatchObject({ valid: false });

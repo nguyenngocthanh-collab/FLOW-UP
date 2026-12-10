@@ -2,6 +2,7 @@ import { Button } from '../../components/ui/Button';
 import { Field } from '../../components/ui/Field';
 import { Modal } from '../../components/ui/Modal';
 import { formatDateLabel } from '../../lib/format';
+import { useI18n } from '../../lib/i18n';
 import type { Workspace } from '../../types/domain';
 import './workspace-manager.css';
 
@@ -16,6 +17,7 @@ interface WorkspaceManagerProps {
   setShowCreateWorkspace: (value: boolean) => void;
   workspaceBusy: boolean;
   onCreateWorkspace: () => Promise<void>;
+  onCreateDemoWorkspace: () => Promise<void>;
   onOpenWorkspace: (workspace: Workspace) => Promise<void>;
   onDeleteWorkspace: (workspace: Workspace) => Promise<void>;
 }
@@ -31,9 +33,11 @@ export function WorkspaceManager({
   setShowCreateWorkspace,
   workspaceBusy,
   onCreateWorkspace,
+  onCreateDemoWorkspace,
   onOpenWorkspace,
   onDeleteWorkspace,
 }: WorkspaceManagerProps) {
+  const { lang, t } = useI18n();
   const filteredWorkspaces = workspaces.filter((item) =>
     item.name
       .toLocaleLowerCase()
@@ -41,10 +45,10 @@ export function WorkspaceManager({
   );
 
   return (
-    <section className="workspace-manager" aria-label="Workspace manager">
+    <section className="workspace-manager" aria-label={t('Quản lý không gian làm việc', 'Workspace manager')}>
       {showCreateWorkspace && (
         <Modal
-          title="Create a workspace"
+          title={t('Tạo Không gian làm việc mới', 'Create a workspace')}
           onClose={() => {
             if (workspaceBusy) return;
             setShowCreateWorkspace(false);
@@ -59,14 +63,16 @@ export function WorkspaceManager({
             }}
           >
             <p className="muted">
-              Keep personal goals, a team initiative, or a side project in its
-              own space.
+              {t(
+                'Tách riêng mục tiêu cá nhân, dự án khởi nghiệp hoặc việc học tập vào không gian độc lập.',
+                'Keep personal goals, a team initiative, or a side project in its own space.',
+              )}
             </p>
             <Field
-              label="Workspace name"
+              label={t('Tên không gian', 'Workspace name')}
               value={workspaceName}
               maxLength={80}
-              placeholder="For example, Personal goals"
+              placeholder={t('VD: Khởi nghiệp 2026, Mục tiêu cá nhân', 'For example, Personal goals')}
               autoFocus
               onChange={(event) => setWorkspaceName(event.target.value)}
             />
@@ -75,7 +81,7 @@ export function WorkspaceManager({
                 type="submit"
                 disabled={workspaceBusy || !workspaceName.trim()}
               >
-                {workspaceBusy ? 'Creating…' : 'Create workspace'}
+                {workspaceBusy ? t('Đang tạo…', 'Creating…') : t('Tạo không gian', 'Create workspace')}
               </Button>
               <Button
                 type="button"
@@ -86,7 +92,7 @@ export function WorkspaceManager({
                   setWorkspaceName('');
                 }}
               >
-                Cancel
+                {t('Hủy', 'Cancel')}
               </Button>
             </div>
           </form>
@@ -95,26 +101,33 @@ export function WorkspaceManager({
 
       <div className="workspace-manager__heading">
         <div>
-          <h2>Your workspaces</h2>
+          <h2>{t('Danh sách Không gian', 'Your workspaces')}</h2>
           <span>
-            {workspaces.length}{' '}
-            {workspaces.length === 1 ? 'workspace' : 'workspaces'}
+            {workspaces.length} {t('không gian', workspaces.length === 1 ? 'workspace' : 'workspaces')}
           </span>
         </div>
-        {workspaces.length > 0 && (
-          <div className="workspace-manager__tools">
+        <div className="workspace-manager__tools">
+          {workspaces.length > 0 && (
             <Field
-              label="Search workspaces"
+              label={t('Tìm không gian', 'Search workspaces')}
               type="search"
               value={workspaceSearch}
-              placeholder="Find a workspace..."
+              placeholder={t('Tìm theo tên...', 'Find a workspace...')}
               onChange={(event) => setWorkspaceSearch(event.target.value)}
             />
-            <Button type="button" onClick={() => setShowCreateWorkspace(true)}>
-              + Create workspace
-            </Button>
-          </div>
-        )}
+          )}
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={workspaceBusy}
+            onClick={() => void onCreateDemoWorkspace()}
+          >
+            ✦ {t('Tạo không gian mẫu', 'Create sample workspace')}
+          </Button>
+          <Button type="button" onClick={() => setShowCreateWorkspace(true)}>
+            ＋ {t('Tạo không gian trống', 'Create workspace')}
+          </Button>
+        </div>
       </div>
 
       {filteredWorkspaces.length ? (
@@ -125,8 +138,8 @@ export function WorkspaceManager({
               <div className="workspace-manager__details">
                 <h3>{item.name}</h3>
                 <p>
-                  Created {formatDateLabel(item.createdAt.slice(0, 10))}
-                  {activeWorkspace?.id === item.id ? ' · currently open' : ''}
+                  {t('Tạo ngày', 'Created')} {formatDateLabel(item.createdAt.slice(0, 10), '', lang)}
+                  {activeWorkspace?.id === item.id ? t(' · đang mở', ' · currently open') : ''}
                 </p>
               </div>
               <div className="workspace-manager__actions">
@@ -135,14 +148,14 @@ export function WorkspaceManager({
                   disabled={workspaceBusy}
                   onClick={() => void onOpenWorkspace(item)}
                 >
-                  Open workspace
+                  {t('Mở không gian', 'Open workspace')}
                 </Button>
                 <Button
                   variant="danger"
                   disabled={workspaceBusy}
                   onClick={() => void onDeleteWorkspace(item)}
                 >
-                  Delete
+                  {t('Xóa', 'Delete')}
                 </Button>
               </div>
             </article>
@@ -151,27 +164,43 @@ export function WorkspaceManager({
       ) : workspaces.length > 0 ? (
         <div className="workspace-manager__empty workspace-manager__empty--compact">
           <span>⌕</span>
-          <h3>No matching workspaces</h3>
-          <p>Try a different name or clear your search.</p>
+          <h3>{t('Không tìm thấy không gian phù hợp', 'No matching workspaces')}</h3>
+          <p>{t('Thử từ khóa khác hoặc xóa bộ lọc tìm kiếm.', 'Try a different name or clear your search.')}</p>
           <Button
             type="button"
             variant="secondary"
             onClick={() => setWorkspaceSearch('')}
           >
-            Clear search
+            {t('Xóa tìm kiếm', 'Clear search')}
           </Button>
         </div>
       ) : (
         <div className="workspace-manager__empty">
           <span>⌂</span>
-          <h3>A clean start</h3>
+          <h3>{t('Khởi đầu gọn gàng', 'A clean start')}</h3>
           <p>
-            Create a workspace when you are ready. Your goals and projects will
-            live inside it.
+            {t(
+              'Tạo một Không gian trống để tự thiết lập, hoặc khởi tạo ngay Không gian mẫu đầy đủ Mục tiêu, Lịch và KPI để trải nghiệm.',
+              'Create a blank workspace, or spin up a sample workspace with realistic Goals, Schedules, and KPIs.',
+            )}
           </p>
-          <Button type="button" onClick={() => setShowCreateWorkspace(true)}>
-            Create your first workspace
-          </Button>
+          <div className="heading-actions" style={{ justifyContent: 'center' }}>
+            <Button
+              type="button"
+              disabled={workspaceBusy}
+              onClick={() => void onCreateDemoWorkspace()}
+            >
+              ✦ {t('Khởi tạo Không gian mẫu ngay', 'Create sample workspace')}
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={workspaceBusy}
+              onClick={() => setShowCreateWorkspace(true)}
+            >
+              ＋ {t('Tạo không gian trống', 'Create your first workspace')}
+            </Button>
+          </div>
         </div>
       )}
     </section>

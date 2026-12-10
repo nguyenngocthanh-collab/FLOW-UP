@@ -7,7 +7,8 @@ import {
   GoalDiscoveryContextReader,
   GoalDiscoveryOutputValidator,
   GoalProposalDomainApplier,
-  AIUsageLimiter
+  AIUsageLimiter,
+  ResilientAIProvider
 } from "../modules/ai-orchestration/index.ts";
 import type { AIProvider } from "../modules/ai-orchestration/ai-orchestration.repository";
 
@@ -113,6 +114,7 @@ export interface ContainerConfig {
     perUserDaily?: number;
     globalDaily?: number;
     provider?: AIProvider;
+    enableFallback?: boolean;
   };
 }
 
@@ -406,23 +408,46 @@ export function createApplicationContainer(
         definitions.map(async (measurement) => {
           const record =
             (await measurementRepo.listRecords(measurement.id, { limit: 1 }))[0] ?? null;
-          const comparable = record !== null && measurement.targetValue !== null;
+          let progressValue: number | null = null;
+          let calculationStatus: "CALCULATED" | "INSUFFICIENT_DATA" | "NOT_APPLICABLE" = "INSUFFICIENT_DATA";
+          let reason = "No value has been recorded.";
+
+          if (!record) {
+            calculationStatus = "INSUFFICIENT_DATA";
+            reason = "No value has been recorded.";
+          } else if (measurement.targetValue === null) {
+            calculationStatus = "INSUFFICIENT_DATA";
+            reason = "No target is defined.";
+          } else if (measurement.valueType === "NUMBER") {
+            const cur = Number(record.value);
+            const target = Number(measurement.targetValue);
+            if (Number.isFinite(cur) && Number.isFinite(target) && target > 0) {
+              progressValue = Math.max(0, Math.min(100, Math.round((cur / target) * 1000) / 10));
+              calculationStatus = "CALCULATED";
+              reason = "Calculated from latest numeric record against target.";
+            } else {
+              calculationStatus = "NOT_APPLICABLE";
+              reason = "Target must be greater than zero for numeric percentage.";
+            }
+          } else if (measurement.valueType === "BOOLEAN") {
+            progressValue = Boolean(record.value) === Boolean(measurement.targetValue) ? 100 : 0;
+            calculationStatus = "CALCULATED";
+            reason = "Matched boolean record against target.";
+          } else {
+            calculationStatus = "NOT_APPLICABLE";
+            reason = "Qualitative text measurement.";
+          }
+
           return {
             measurementId: measurement.id,
             currentValue: record?.value ?? null,
             targetValue: measurement.targetValue,
-            progressValue: null,
-            calculationStatus: comparable
-              ? ("RULE_NOT_CONFIGURED" as const)
-              : ("INSUFFICIENT_DATA" as const),
+            progressValue,
+            calculationStatus,
             calculationContext: {
               unit: measurement.unit,
               latestRecordedAt: record?.recordedAt ?? null,
-              reason: !record
-                ? "No value has been recorded."
-                : measurement.targetValue === null
-                  ? "No target is defined."
-                  : "Target direction is undefined; no percentage is inferred."
+              reason
             }
           };
         })
@@ -463,14 +488,55 @@ export function createApplicationContainer(
   };
 
   const progressRules: ProgressRules = {
-    calculateMeasurement() {
+    calculateMeasurement(rawInput: unknown) {
+      const input = (rawInput ?? {}) as {
+        measurementId: string;
+        currentValue: unknown;
+        targetValue: unknown | null;
+        unit: string | null;
+        valueType: string;
+      };
+      if (input.currentValue === null || input.currentValue === undefined || input.targetValue === null) {
+        return {
+          measurementId: input.measurementId,
+          currentValue: input.currentValue,
+          targetValue: input.targetValue,
+          progressValue: null,
+          calculationStatus: "INSUFFICIENT_DATA",
+          calculationContext: { unit: input.unit }
+        };
+      }
+      if (input.valueType === "NUMBER") {
+        const cur = Number(input.currentValue);
+        const target = Number(input.targetValue);
+        if (Number.isFinite(cur) && Number.isFinite(target) && target > 0) {
+          return {
+            measurementId: input.measurementId,
+            currentValue: cur,
+            targetValue: target,
+            progressValue: Math.max(0, Math.min(100, Math.round((cur / target) * 1000) / 10)),
+            calculationStatus: "CALCULATED",
+            calculationContext: { unit: input.unit }
+          };
+        }
+      }
+      if (input.valueType === "BOOLEAN") {
+        return {
+          measurementId: input.measurementId,
+          currentValue: Boolean(input.currentValue),
+          targetValue: Boolean(input.targetValue),
+          progressValue: Boolean(input.currentValue) === Boolean(input.targetValue) ? 100 : 0,
+          calculationStatus: "CALCULATED",
+          calculationContext: {}
+        };
+      }
       return {
-        measurementId: "",
-        currentValue: 0,
-        targetValue: 0,
+        measurementId: input.measurementId,
+        currentValue: input.currentValue,
+        targetValue: input.targetValue,
         progressValue: null,
-        calculationStatus: "RULE_NOT_CONFIGURED",
-        calculationContext: {}
+        calculationStatus: "NOT_APPLICABLE",
+        calculationContext: { unit: input.unit }
       };
     },
 
@@ -489,7 +555,7 @@ export function createApplicationContainer(
         totalActions: total,
         completedActions: completed,
         incompleteActions: total - completed,
-        completionValue: total ? (completed / total) * 100 : null,
+        completionValue: total ? Math.round((completed / total) * 1000) / 10 : null,
         calculationStatus: total ? ("CALCULATED" as const) : ("NOT_APPLICABLE" as const),
         calculationContext: {
           rule: "completed active Actions / total active Actions",
@@ -498,14 +564,76 @@ export function createApplicationContainer(
       };
     },
 
-    calculateGoal(input: unknown) {
-      const typed = (input ?? {}) as { goalId?: string };
+    calculateGoal(rawInput: unknown) {
+      const input = (rawInput ?? {}) as {
+        goalId: string;
+        measurementResults: Array<{ calculationStatus: string; progressValue: number | null }>;
+        actionResult: { completionValue: number | null } | null;
+        context?: Record<string, unknown>;
+      };
+      const calculatedMeasures = input.measurementResults.filter(
+        (m) => m.calculationStatus === "CALCULATED" && typeof m.progressValue === "number"
+      );
+      const measureAvg = calculatedMeasures.length
+        ? calculatedMeasures.reduce((sum, m) => sum + (m.progressValue ?? 0), 0) / calculatedMeasures.length
+        : null;
+
+      const milestoneResult = (input.context?.milestoneResult ?? null) as {
+        totalMilestones?: number;
+        completionValue?: number | null;
+      } | null;
+      const milestonePct =
+        milestoneResult && (milestoneResult.totalMilestones ?? 0) > 0 && typeof milestoneResult.completionValue === "number"
+          ? milestoneResult.completionValue
+          : null;
+
+      const actionPct =
+        input.actionResult && typeof input.actionResult.completionValue === "number"
+          ? input.actionResult.completionValue
+          : null;
+
+      if (measureAvg !== null && milestonePct !== null) {
+        return {
+          goalId: input.goalId,
+          progressValue: Math.round((measureAvg * 0.6 + milestonePct * 0.4) * 10) / 10,
+          calculationStatus: "CALCULATED",
+          contributingSources: ["MEASUREMENTS", "MILESTONES"],
+          calculationContext: { formula: "60% KPI + 40% Milestones" }
+        };
+      }
+      if (measureAvg !== null) {
+        return {
+          goalId: input.goalId,
+          progressValue: Math.round(measureAvg * 10) / 10,
+          calculationStatus: "CALCULATED",
+          contributingSources: ["MEASUREMENTS"],
+          calculationContext: { formula: "KPI average" }
+        };
+      }
+      if (milestonePct !== null) {
+        return {
+          goalId: input.goalId,
+          progressValue: Math.round(milestonePct * 10) / 10,
+          calculationStatus: "CALCULATED",
+          contributingSources: ["MILESTONES"],
+          calculationContext: { formula: "Milestones completion" }
+        };
+      }
+      if (actionPct !== null) {
+        return {
+          goalId: input.goalId,
+          progressValue: Math.round(actionPct * 10) / 10,
+          calculationStatus: "CALCULATED",
+          contributingSources: ["ACTIONS_FALLBACK"],
+          calculationContext: { formula: "Actions completion fallback" }
+        };
+      }
       return {
-        goalId: typed.goalId ?? "",
+        goalId: input.goalId,
         progressValue: null,
-        calculationStatus: "RULE_NOT_CONFIGURED",
+        calculationStatus: "INSUFFICIENT_DATA",
         contributingSources: [],
-        calculationContext: {}
+        calculationContext: { formula: "No KPI, milestones, or actions yet" }
       };
     },
 
@@ -513,22 +641,37 @@ export function createApplicationContainer(
       return {
         goalId: "",
         progressValue: null,
-        calculationStatus: "RULE_NOT_CONFIGURED",
+        calculationStatus: "NOT_APPLICABLE",
         contributingSources: [],
         calculationContext: {}
       };
     },
 
-    compareMeasurement() {
+    compareMeasurement(rawInput: unknown) {
+      const input = (rawInput ?? {}) as {
+        valueType?: string;
+        currentValue?: unknown;
+        targetValue?: unknown;
+      };
+      if (input.valueType === "NUMBER" && typeof input.currentValue === "number" && typeof input.targetValue === "number" && input.targetValue > 0) {
+        const diff = input.targetValue - input.currentValue;
+        return {
+          difference: diff,
+          comparisonStatus: diff <= 0 ? "TARGET_MET" : "IN_PROGRESS",
+          progressValue: Math.max(0, Math.min(100, Math.round((input.currentValue / input.targetValue) * 1000) / 10))
+        };
+      }
       return {
         difference: null,
-        comparisonStatus: "RULE_NOT_CONFIGURED",
+        comparisonStatus: "NOT_APPLICABLE",
         progressValue: null
       };
     },
 
-    combineStatuses() {
-      return "RULE_NOT_CONFIGURED";
+    combineStatuses(statuses) {
+      if (statuses.includes("CALCULATED")) return "CALCULATED";
+      if (statuses.includes("INSUFFICIENT_DATA")) return "INSUFFICIENT_DATA";
+      return "NOT_APPLICABLE";
     }
   };
 
@@ -548,10 +691,16 @@ export function createApplicationContainer(
   );
 
   const aiConfig = config.ai ?? {};
+  const baseProvider =
+    aiConfig.provider ??
+    new GeminiAIProvider(aiConfig.apiKey, aiConfig.model, aiConfig.timeoutMs);
+  const aiProvider =
+    !aiConfig.provider && aiConfig.enableFallback
+      ? new ResilientAIProvider(baseProvider)
+      : baseProvider;
   const aiService = new AIOrchestrationService(
     new GoalDiscoveryContextReader(),
-    aiConfig.provider ??
-      new GeminiAIProvider(aiConfig.apiKey, aiConfig.model, aiConfig.timeoutMs),
+    aiProvider,
     new GoalDiscoveryOutputValidator(18),
     new SqliteAIProposalRepository(connection),
     new GoalProposalDomainApplier({

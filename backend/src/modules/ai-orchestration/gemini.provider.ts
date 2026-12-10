@@ -53,17 +53,21 @@ const SCHEMAS = {
 } as const;
 
 const INSTRUCTIONS: Record<AIProviderRequest["operationType"], string> = {
-  GOAL_CLARIFICATION: "Understand the user's goal. Separate explicit facts from assumptions. Ask only questions whose answers may change the plan. Do not invent facts. Return concise JSON matching the schema.",
-  GOAL_FEASIBILITY: "Assess feasibility using only the supplied information. State uncertainty and missing prerequisites. Do not replace the user's intended outcome or invent resources, dates, or commitments.",
-  GOAL_TREE_PROPOSAL: "Propose a small useful structure using a root GOAL, optional PROJECTs under the Goal, MILESTONEs (under Goal or Project), ACTIONs (under Project or directly under Goal), and only when a measurable outcome is useful, a MEASUREMENT under the Goal. Never nest Goals inside Goals. Include a single root GOAL with parentItemId null. IDs must be unique strings; parentItemId must reference another proposed item or be null. A Measurement must be a child of the Goal, use NUMBER, TEXT, or BOOLEAN, and include a target only when explicitly supported by the input; otherwise set targetValue to null. Do not invent dates, resources, or facts. All content is proposed, not confirmed.",
-  DAILY_PLAN_PROPOSAL: "Propose a bounded daily plan using only supplied actions, times, and commitments. Do not invent availability. Return only supported plan items.",
+  GOAL_CLARIFICATION:
+    "You are FLOW-UP's structured planning assistant (not a freeform chatbot). Respond in the SAME language as the user's input (Vietnamese if Vietnamese, English if English). Adapt your 2-5 concise questions to the domain: for quick tasks/meetings ask only timing/duration/location; for health/fitness ask target metric/timeframe/weekly sessions; for business/startup ask budget/deadline/weekly hours/KPI; for study ask target score/exam date/daily study time. Always include at least one capacity/time-availability CHOICE question so the scheduling engine can prevent burnout. Separate explicit facts from assumptions. Do not invent facts. Return concise JSON matching the schema.",
+  GOAL_FEASIBILITY:
+    "Assess feasibility in the SAME language as the user's input (Vietnamese if Vietnamese, English if English) using only the supplied information. Check whether timeline and daily workload risk burnout. State uncertainty and missing prerequisites clearly. Give practical scope adjustments or alternatives without replacing the user's core goal.",
+  GOAL_TREE_PROPOSAL:
+    "Respond in the SAME language as the user's input (Vietnamese if Vietnamese, English if English). Propose a clean, realistic structure using a single root GOAL (parentItemId null), optional PROJECTs under the Goal, verifiable MILESTONEs (under Goal or Project), actionable 30-60 minute ACTIONs (under Project or directly under Goal), and when measurable, 1-2 MEASUREMENTs under the Goal. Never nest Goals inside Goals. IDs must be unique strings; parentItemId must reference another proposed item or be null. A Measurement must be a child of the Goal, use NUMBER, TEXT, or BOOLEAN, with targetValue matching valueType (number for NUMBER, boolean for BOOLEAN, string for TEXT) or null; unit must be null unless valueType is NUMBER. Keep titles concrete and concise.",
+  DAILY_PLAN_PROPOSAL:
+    "Propose a bounded daily plan in the user's language using only supplied actions, times, and commitments. Do not invent availability.",
 };
 
 export class GeminiAIProvider implements AIProvider {
   private readonly client: GoogleGenAI | null;
   private readonly model: string;
 
-  constructor(apiKey = process.env.GEMINI_API_KEY, model = process.env.GEMINI_MODEL || "gemini-3.8-flash", timeoutMs = 20_000) {
+  constructor(apiKey = process.env.GEMINI_API_KEY, model = process.env.GEMINI_MODEL || "gemini-2.5-flash", timeoutMs = 20_000) {
     this.client = apiKey ? new GoogleGenAI({ apiKey, httpOptions: { timeout: timeoutMs } }) : null;
     this.model = model;
   }

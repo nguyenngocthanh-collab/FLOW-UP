@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { Button } from '../../components/ui/Button';
 import { api } from '../../lib/api';
+import { translateStatus, useI18n } from '../../lib/i18n';
 import type { Action, ActionStatus, Goal, Project, Schedule } from '../../types/domain';
 import './planning.css';
 
@@ -38,12 +39,6 @@ function timeAt(value: string): string {
   return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
 }
 function actionDate(value: string): string { return localDate(new Date(value)); }
-function displayDate(value: string, options: Intl.DateTimeFormatOptions): string {
-  return dateAtNoon(value).toLocaleDateString(undefined, options);
-}
-function statusLabel(action: Action): string {
-  return action.status === 'COMPLETED' ? 'Completed' : action.status === 'IN_PROGRESS' ? 'In progress' : 'To do';
-}
 function minuteOfDay(date: Date): number { return date.getHours() * 60 + date.getMinutes(); }
 function scheduleBounds(schedule: Schedule, day: string): { start: number; end: number } | null {
   const dayStart = dateAtNoon(day); dayStart.setHours(0, 0, 0, 0);
@@ -105,12 +100,14 @@ function floatingDateBounds(viewport: DOMRect, cell: DOMRect, date: string, desi
 
 export function PlanningCalendar({
   actions, goals, projects, actionsLoaded, actionsLoadError, initialDate, onRefreshActions,
-  onOpenGoal, onLogExecution,
+  onOpenGoal, onLogExecution, onOpenSmartSchedule,
 }: {
   actions: Action[]; goals: Goal[]; projects: Project[]; actionsLoaded: boolean; actionsLoadError: boolean;
   initialDate: string; onRefreshActions: () => void; onOpenGoal: (goalId: string | null) => void;
   onLogExecution: (action: Action) => void;
+  onOpenSmartSchedule?: () => void;
 }) {
+  const { lang, locale, t } = useI18n();
   const [view, setView] = useState<CalendarView>('week');
   const [selectedDate, setSelectedDate] = useState(initialDate);
   const [expandedDate, setExpandedDate] = useState<string | null>(null);
@@ -130,6 +127,12 @@ export function PlanningCalendar({
   const [saving, setSaving] = useState(false);
   const [savingAction, setSavingAction] = useState<string | null>(null);
   const requestSequence = useRef(0);
+
+  const displayDate = useCallback(
+    (value: string, options: Intl.DateTimeFormatOptions) =>
+      dateAtNoon(value).toLocaleDateString(locale, options),
+    [locale],
+  );
 
   const measuredFloatingBounds = useCallback((date: string) => {
     const viewport = monthViewportRef.current?.getBoundingClientRect();
@@ -173,6 +176,7 @@ export function PlanningCalendar({
     else if (typeof requestAnimationFrame === 'function') requestAnimationFrame(finishOpening);
     else setTimeout(finishOpening, 0);
   }, [expandedDate, measuredFloatingBounds]);
+
   useEffect(() => () => { if (closeTimer.current) clearTimeout(closeTimer.current); }, []);
   useEffect(() => {
     const activeDate = floatingDate?.date;
@@ -214,17 +218,17 @@ export function PlanningCalendar({
     const request = ++requestSequence.current;
     setLoading(true); setLoadError('');
     try {
-      // Load the workspace's schedule history once so out-of-view schedules do not
-      // make already-scheduled Actions look unscheduled in the context panel.
       const items = await api.schedules('0001-01-01', '9999-12-31');
       if (request !== requestSequence.current) return;
       setSchedules(items.sort((a, b) => a.startAt.localeCompare(b.startAt)));
     } catch (error) {
-      if (request === requestSequence.current) setLoadError(error instanceof Error ? error.message : 'Could not load schedules.');
+      if (request === requestSequence.current) {
+        setLoadError(error instanceof Error ? error.message : t('Không tải được lịch trình.', 'Could not load schedules.'));
+      }
     } finally {
       if (request === requestSequence.current) setLoading(false);
     }
-  }, []);
+  }, [t]);
   useEffect(() => { void refresh(); return () => { requestSequence.current += 1; }; }, [refresh]);
 
   const days = useMemo(() => {
@@ -265,7 +269,9 @@ export function PlanningCalendar({
     try {
       const startAt = new Date(`${draft.date}T${draft.start}:00`).toISOString();
       const endAt = new Date(`${draft.date}T${draft.end}:00`).toISOString();
-      if (Date.parse(endAt) <= Date.parse(startAt)) throw new Error('End time must be after start time.');
+      if (Date.parse(endAt) <= Date.parse(startAt)) {
+        throw new Error(t('Giờ kết thúc phải sau giờ bắt đầu.', 'End time must be after start time.'));
+      }
       if (draft.schedule) {
         const dateChanged = actionDate(draft.schedule.startAt) !== draft.date;
         const storedDateChanged = new Date(draft.schedule.startAt).toISOString().slice(0, 10) !== startAt.slice(0, 10);
@@ -275,40 +281,42 @@ export function PlanningCalendar({
       }
       setSelectedDate(draft.date); setDraft(null); await refresh();
     } catch (error) {
-      setOperationError(error instanceof Error ? error.message : 'Could not save this schedule.');
+      setOperationError(error instanceof Error ? error.message : t('Không thể lưu khung lịch này.', 'Could not save this schedule.'));
     } finally { setSaving(false); }
   }
   async function removeSchedule(schedule: Schedule) {
     setOperationError('');
     try { await api.deleteSchedule(schedule.id); await refresh(); }
-    catch (error) { setOperationError(error instanceof Error ? error.message : 'Could not remove this schedule.'); }
+    catch (error) { setOperationError(error instanceof Error ? error.message : t('Không thể xóa khung lịch này.', 'Could not remove this schedule.')); }
   }
   async function updateStatus(action: Action, status: ActionStatus) {
     setSavingAction(action.id); setOperationError('');
     try { await api.updateActionStatus(action.id, status); onRefreshActions(); }
-    catch (error) { setOperationError(error instanceof Error ? error.message : 'Could not update this Action.'); }
+    catch (error) { setOperationError(error instanceof Error ? error.message : t('Không cập nhật được trạng thái.', 'Could not update this Action.')); }
     finally { setSavingAction(null); }
   }
   function scheduleCard(schedule: Schedule, compact = false) {
     const action = actions.find((item) => item.id === schedule.actionId);
-    if (!action) return <div className="calendar-event calendar-event--orphan" key={schedule.id}>Scheduled Action unavailable</div>;
+    if (!action) return <div className="calendar-event calendar-event--orphan" key={schedule.id}>{t('Công việc đã bị xóa', 'Scheduled Action unavailable')}</div>;
     const goal = goals.find((item) => item.id === action.goalId);
     const project = projects.find((item) => item.id === action.projectId);
     const context = [goal?.title, project?.name].filter((value): value is string => Boolean(value));
     const isPast = Date.parse(schedule.endAt) < Date.now() && action.status !== 'COMPLETED';
     return <article className={`calendar-event ${action.status === 'COMPLETED' ? 'calendar-event--complete' : ''}`} key={schedule.id}>
-      <button type="button" className="calendar-event__main" onClick={() => onOpenGoal(action.goalId)} title="Open related Goal">
+      <button type="button" className="calendar-event__main" onClick={() => onOpenGoal(action.goalId)} title={t('Mở Mục tiêu liên quan', 'Open related Goal')}>
         <time>{timeAt(schedule.startAt)}–{timeAt(schedule.endAt)}</time><strong>{action.title}</strong>
-        {!compact && <small>{context.length ? context.join(' · ') : 'Standalone Action'}</small>}
-        <span className="calendar-event__state">{statusLabel(action)}{isPast ? ' · Past scheduled time' : ''}</span>
+        {!compact && <small>{context.length ? context.join(' · ') : t('Công việc lẻ', 'Standalone Action')}</small>}
+        <span className="calendar-event__state">{translateStatus(action.status, lang)}{isPast ? t(' · Quá giờ dự kiến', ' · Past scheduled time') : ''}</span>
       </button>
       {!compact && <div className="calendar-event__actions">
-        {action.status !== 'COMPLETED' && <select aria-label={`Update ${action.title} status`} value={action.status} disabled={savingAction === action.id} onChange={(event) => void updateStatus(action, event.target.value as ActionStatus)}>
-          <option value="TODO">To do</option><option value="IN_PROGRESS">In progress</option><option value="COMPLETED">Completed</option>
+        {action.status !== 'COMPLETED' && <select aria-label={`${t('Cập nhật trạng thái', 'Update status')} ${action.title}`} value={action.status} disabled={savingAction === action.id} onChange={(event) => void updateStatus(action, event.target.value as ActionStatus)}>
+          <option value="TODO">{t('Cần làm', 'To do')}</option>
+          <option value="IN_PROGRESS">{t('Đang làm', 'In progress')}</option>
+          <option value="COMPLETED">{t('Hoàn thành', 'Completed')}</option>
         </select>}
-        <button type="button" className="text-link" onClick={() => onLogExecution(action)}>Log execution</button>
-        <button type="button" className="text-link" onClick={() => beginEdit(schedule)}>Edit time</button>
-        <button type="button" className="text-link" onClick={() => void removeSchedule(schedule)}>Remove</button>
+        <button type="button" className="text-link" onClick={() => onLogExecution(action)}>{t('Ghi nhận', 'Log execution')}</button>
+        <button type="button" className="text-link" onClick={() => beginEdit(schedule)}>{t('Sửa giờ', 'Edit time')}</button>
+        <button type="button" className="text-link" onClick={() => void removeSchedule(schedule)}>{t('Gỡ', 'Remove')}</button>
       </div>}
     </article>;
   }
@@ -316,13 +324,19 @@ export function PlanningCalendar({
     : view === 'week' ? `${displayDate(range.start, { month: 'short', day: 'numeric' })} – ${displayDate(range.end, { month: 'short', day: 'numeric', year: 'numeric' })}`
       : displayDate(selectedDate, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
   const monthWeeks = useMemo(() => Array.from({ length: Math.ceil(days.length / 7) }, (_, index) => days.slice(index * 7, index * 7 + 7)), [days]);
+  const weekdays = lang === 'vi' ? ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'] : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  const viewLabels: Record<CalendarView, string> = {
+    month: t('Tháng', 'Month'),
+    week: t('Tuần', 'Week'),
+    day: t('Ngày', 'Day'),
+  };
 
   function renderTimelineDay(day: string, showAxis: boolean) {
     const positioned = layoutEvents(sessionsFor(day), day);
     return <div className={`calendar-timeline__day ${day === localDate(new Date()) ? 'calendar-timeline__day--today' : ''}`} key={day}>
       <div className="calendar-timeline__day-heading">
         <span>{displayDate(day, { weekday: 'short' })}</span>
-        <button type="button" aria-label={`Open ${displayDate(day, { weekday: 'long', month: 'long', day: 'numeric' })}`} onClick={() => { setSelectedDate(day); setView('day'); }} className={day === localDate(new Date()) ? 'calendar-timeline__today' : ''}>{dateAtNoon(day).getDate()}</button>
+        <button type="button" aria-label={`${t('Mở ngày', 'Open')} ${displayDate(day, { weekday: 'long', month: 'long', day: 'numeric' })}`} onClick={() => { setSelectedDate(day); setView('day'); }} className={day === localDate(new Date()) ? 'calendar-timeline__today' : ''}>{dateAtNoon(day).getDate()}</button>
       </div>
       <div className="calendar-timeline__track" style={{ height: HOUR_HEIGHT * 24 }}>
         {showAxis && <div className="calendar-timeline__axis">{HOURS.map((hour) => <span key={hour} style={{ top: hour * HOUR_HEIGHT }}>{`${String(hour).padStart(2, '0')}:00`}</span>)}</div>}
@@ -339,33 +353,38 @@ export function PlanningCalendar({
           } as CSSProperties;
           return <div className="calendar-timeline__event" style={style} key={schedule.id}>{scheduleCard(schedule)}</div>;
         })}
-        {!positioned.length && <span className="calendar-timeline__empty">No scheduled Actions</span>}
+        {!positioned.length && <span className="calendar-timeline__empty">{t('Chưa có lịch', 'No scheduled Actions')}</span>}
       </div>
     </div>;
   }
 
   return <div className={`calendar-workspace ${contextOpen ? '' : 'calendar-workspace--context-closed'}`}>
-    <section className="calendar-panel" aria-label="Planning calendar">
+    <section className="calendar-panel" aria-label={t('Lịch trình thực thi', 'Planning calendar')}>
       <div className="calendar-toolbar">
         <div className="calendar-toolbar__period">
-          <div className="calendar-toolbar__nav" aria-label="Calendar navigation">
-            <button className="calendar-icon-button" type="button" onClick={() => movePeriod(-1)} aria-label="Previous period" title="Previous period">‹</button>
-            <button className="calendar-icon-button calendar-icon-button--today" type="button" onClick={() => { if (closeTimer.current) clearTimeout(closeTimer.current); setSelectedDate(initialDate); setExpandedDate(null); setFloatingDate(null); }} aria-label="Go to today" title="Go to today">Today</button>
-            <button className="calendar-icon-button" type="button" onClick={() => movePeriod(1)} aria-label="Next period" title="Next period">›</button>
+          <div className="calendar-toolbar__nav" aria-label={t('Điều hướng lịch', 'Calendar navigation')}>
+            <button className="calendar-icon-button" type="button" onClick={() => movePeriod(-1)} aria-label={t('Kỳ trước', 'Previous period')} title={t('Kỳ trước', 'Previous period')}>‹</button>
+            <button className="calendar-icon-button calendar-icon-button--today" type="button" onClick={() => { if (closeTimer.current) clearTimeout(closeTimer.current); setSelectedDate(initialDate); setExpandedDate(null); setFloatingDate(null); }} aria-label={t('Về hôm nay', 'Go to today')} title={t('Về hôm nay', 'Go to today')}>{t('Hôm nay', 'Today')}</button>
+            <button className="calendar-icon-button" type="button" onClick={() => movePeriod(1)} aria-label={t('Kỳ sau', 'Next period')} title={t('Kỳ sau', 'Next period')}>›</button>
           </div>
           <h2 aria-live="polite">{periodLabel}</h2>
         </div>
         <div className="calendar-toolbar__controls">
-          <button type="button" className="calendar-icon-button calendar-context-toggle" onClick={() => setContextOpen((open) => !open)} aria-pressed={!contextOpen} aria-label={contextOpen ? 'Collapse planning context' : 'Expand planning context'} title={contextOpen ? 'Hide planning context' : 'Show planning context'}>{contextOpen ? '⇥' : '⇤'}</button>
-          <div className="calendar-views" role="group" aria-label="Calendar view">{(['month', 'week', 'day'] as const).map((item) => <button type="button" aria-pressed={view === item} className={view === item ? 'calendar-view--active' : ''} key={item} onClick={() => { if (closeTimer.current) clearTimeout(closeTimer.current); setView(item); setExpandedDate(null); setFloatingDate(null); }}>{item[0].toUpperCase() + item.slice(1)}</button>)}</div>
+          {onOpenSmartSchedule && (
+            <Button type="button" variant="secondary" onClick={onOpenSmartSchedule}>
+              ✦ {t('AI Xếp & Cân bằng lịch', 'AI Smart Schedule')}
+            </Button>
+          )}
+          <button type="button" className="calendar-icon-button calendar-context-toggle" onClick={() => setContextOpen((open) => !open)} aria-pressed={!contextOpen} aria-label={contextOpen ? t('Thu gọn danh sách chưa xếp lịch', 'Collapse planning context') : t('Mở danh sách chưa xếp lịch', 'Expand planning context')} title={contextOpen ? t('Ẩn danh sách việc chờ', 'Hide planning context') : t('Hiện danh sách việc chờ', 'Show planning context')}>{contextOpen ? '⇥' : '⇤'}</button>
+          <div className="calendar-views" role="group" aria-label={t('Chế độ xem lịch', 'Calendar view')}>{(['month', 'week', 'day'] as const).map((item) => <button type="button" aria-pressed={view === item} className={view === item ? 'calendar-view--active' : ''} key={item} onClick={() => { if (closeTimer.current) clearTimeout(closeTimer.current); setView(item); setExpandedDate(null); setFloatingDate(null); }}>{viewLabels[item]}</button>)}</div>
         </div>
       </div>
-      {loadError && <div className="inline-error" role="alert">Calendar could not load: {loadError} <button type="button" className="text-link" onClick={() => void refresh()}>Try again</button></div>}
+      {loadError && <div className="inline-error" role="alert">{t('Không tải được lịch:', 'Calendar could not load:')} {loadError} <button type="button" className="text-link" onClick={() => void refresh()}>{t('Thử lại', 'Try again')}</button></div>}
       {operationError && <div className="inline-error" role="alert">{operationError}</div>}
-      {loading && <p className="calendar-feedback" role="status">Loading schedules…</p>}
+      {loading && <p className="calendar-feedback" role="status">{t('Đang tải lịch trình…', 'Loading schedules…')}</p>}
       {!loading && !loadError && <>
         {view === 'month' && <div className="calendar-month">
-          <div className="calendar-month__weekdays">{['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((label) => <span key={label}>{label}</span>)}</div>
+          <div className="calendar-month__weekdays">{weekdays.map((label) => <span key={label}>{label}</span>)}</div>
           <div className="calendar-month__viewport" ref={monthViewportRef}>
             <div className="calendar-month__weeks" style={{ gridTemplateRows: `repeat(${monthWeeks.length}, minmax(0, 1fr))` }}>
               {monthWeeks.map((week) => <div className="calendar-month__week" key={week[0]}>
@@ -374,15 +393,15 @@ export function PlanningCalendar({
                   const inCurrentMonth = day.slice(0, 7) === selectedDate.slice(0, 7);
                   return <article key={day} data-date={day} ref={(node) => { if (node) monthCellRefs.current.set(day, node); else monthCellRefs.current.delete(day); }} className={`calendar-date ${day === selectedDate ? 'calendar-date--selected' : ''} ${!inCurrentMonth ? 'calendar-date--outside' : ''}`}>
                     <header className="calendar-date__heading">
-                      <button type="button" className="calendar-date__number" aria-label={`${expanded ? 'Collapse' : 'Expand'} ${displayDate(day, { weekday: 'long', month: 'long', day: 'numeric' })}`} aria-expanded={expanded} aria-controls={expanded ? `expanded-date-${day}` : undefined} onClick={(event) => toggleExpandedDate(day, event.detail === 0)}>{dateAtNoon(day).getDate()}</button>
-                      {day === localDate(new Date()) && <span className="calendar-date__today">Today</span>}
+                      <button type="button" className="calendar-date__number" aria-label={`${expanded ? t('Thu gọn', 'Collapse') : t('Mở rộng', 'Expand')} ${displayDate(day, { weekday: 'long', month: 'long', day: 'numeric' })}`} aria-expanded={expanded} aria-controls={expanded ? `expanded-date-${day}` : undefined} onClick={(event) => toggleExpandedDate(day, event.detail === 0)}>{dateAtNoon(day).getDate()}</button>
+                      {day === localDate(new Date()) && <span className="calendar-date__today">{t('Hôm nay', 'Today')}</span>}
                     </header>
                     <div className="calendar-date__events">
                       {items.slice(0, 2).map((item) => {
                         const action = actions.find((candidate) => candidate.id === item.actionId);
-                        return <button type="button" className={`calendar-month-event ${action?.status === 'COMPLETED' ? 'calendar-month-event--complete' : ''}`} key={item.id} title={`${timeAt(item.startAt)} ${action?.title ?? 'Scheduled Action'}`} onClick={(event) => toggleExpandedDate(day, event.detail === 0)}><time>{timeAt(item.startAt)}</time><strong>{action?.title ?? 'Scheduled Action'}</strong></button>;
+                        return <button type="button" className={`calendar-month-event ${action?.status === 'COMPLETED' ? 'calendar-month-event--complete' : ''}`} key={item.id} title={`${timeAt(item.startAt)} ${action?.title ?? t('Công việc đã xếp lịch', 'Scheduled Action')}`} onClick={(event) => toggleExpandedDate(day, event.detail === 0)}><time>{timeAt(item.startAt)}</time><strong>{action?.title ?? t('Công việc đã xếp lịch', 'Scheduled Action')}</strong></button>;
                       })}
-                      {items.length > 2 && <button type="button" className="calendar-date__more" onClick={(event) => toggleExpandedDate(day, event.detail === 0)}>+{items.length - 2} more</button>}
+                      {items.length > 2 && <button type="button" className="calendar-date__more" onClick={(event) => toggleExpandedDate(day, event.detail === 0)}>+{items.length - 2} {t('khác', 'more')}</button>}
                     </div>
                   </article>;
                 })}
@@ -399,41 +418,41 @@ export function PlanningCalendar({
             >
               <header className="calendar-date__heading">
                 <span className="calendar-date__number" aria-hidden="true">{dateAtNoon(floatingDate.date).getDate()}</span>
-                {floatingDate.date === localDate(new Date()) && <span className="calendar-date__today">Today</span>}
-                <button type="button" className="calendar-icon-button calendar-date__collapse" onClick={() => toggleExpandedDate(floatingDate.date)} aria-label="Collapse expanded date" title="Collapse date">×</button>
+                {floatingDate.date === localDate(new Date()) && <span className="calendar-date__today">{t('Hôm nay', 'Today')}</span>}
+                <button type="button" className="calendar-icon-button calendar-date__collapse" onClick={() => toggleExpandedDate(floatingDate.date)} aria-label={t('Đóng ngày mở rộng', 'Collapse expanded date')} title={t('Đóng', 'Collapse date')}>×</button>
               </header>
               <div className="calendar-date__floating-content">
                 <span className="calendar-date__full-date">{displayDate(floatingDate.date, { weekday: 'long', month: 'long', day: 'numeric' })}</span>
-                {sessionsFor(floatingDate.date).length ? sessionsFor(floatingDate.date).map((item) => scheduleCard(item)) : <p className="calendar-date__empty">No scheduled Actions for this day.</p>}
+                {sessionsFor(floatingDate.date).length ? sessionsFor(floatingDate.date).map((item) => scheduleCard(item)) : <p className="calendar-date__empty">{t('Chưa có lịch nào trong ngày này.', 'No scheduled Actions for this day.')}</p>}
                 <details className="calendar-date__add">
-                  <summary>＋ Add schedule</summary>
-                  <div>{unscheduled.length ? unscheduled.map((action) => <button type="button" key={action.id} onClick={() => beginCreate(action, floatingDate.date)}>{action.title}</button>) : <span>No unscheduled Actions available.</span>}</div>
+                  <summary>＋ {t('Xếp lịch vào ngày này', 'Add schedule')}</summary>
+                  <div>{unscheduled.length ? unscheduled.map((action) => <button type="button" key={action.id} onClick={() => beginCreate(action, floatingDate.date)}>{action.title}</button>) : <span>{t('Tất cả công việc đang mở đều đã có lịch.', 'No unscheduled Actions available.')}</span>}</div>
                 </details>
               </div>
             </article>}
           </div>
         </div>}
-        {view === 'week' && <div className="calendar-timeline calendar-timeline--week" role="group" aria-label="Weekly schedule">{days.map((day, index) => renderTimelineDay(day, index === 0))}</div>}
+        {view === 'week' && <div className="calendar-timeline calendar-timeline--week" role="group" aria-label={t('Lịch theo tuần', 'Weekly schedule')}>{days.map((day, index) => renderTimelineDay(day, index === 0))}</div>}
         {view === 'day' && <>
-          <div className="calendar-timeline__summary"><strong>{sessionsFor(selectedDate).length} scheduled</strong><span>{displayDate(selectedDate, { weekday: 'long' })}</span></div>
-          <div className="calendar-timeline calendar-timeline--day" role="group" aria-label="Daily schedule">{renderTimelineDay(selectedDate, true)}</div>
+          <div className="calendar-timeline__summary"><strong>{sessionsFor(selectedDate).length} {t('khung lịch', 'scheduled')}</strong><span>{displayDate(selectedDate, { weekday: 'long' })}</span></div>
+          <div className="calendar-timeline calendar-timeline--day" role="group" aria-label={t('Lịch theo ngày', 'Daily schedule')}>{renderTimelineDay(selectedDate, true)}</div>
         </>}
       </>}
     </section>
-    <aside className="calendar-context" aria-label="Planning context" hidden={!contextOpen}>
-      <div className="calendar-context__heading"><div><span className="eyebrow">PLANNING CONTEXT</span><h2>Unscheduled Actions</h2></div><span className="calendar-context__count">{unscheduled.length}</span></div>
-      {!actionsLoaded && !actionsLoadError && <p className="empty-line">Loading Actions…</p>}
-      {actionsLoadError && <div className="inline-error" role="alert">Actions unavailable. <button type="button" className="text-link" onClick={onRefreshActions}>Retry</button></div>}
+    <aside className="calendar-context" aria-label={t('Danh sách việc chưa xếp lịch', 'Planning context')} hidden={!contextOpen}>
+      <div className="calendar-context__heading"><div><span className="eyebrow">{t('CHỜ XẾP LỊCH', 'PLANNING CONTEXT')}</span><h2>{t('Công việc chưa có lịch', 'Unscheduled Actions')}</h2></div><span className="calendar-context__count">{unscheduled.length}</span></div>
+      {!actionsLoaded && !actionsLoadError && <p className="empty-line">{t('Đang tải công việc…', 'Loading Actions…')}</p>}
+      {actionsLoadError && <div className="inline-error" role="alert">{t('Không tải được công việc.', 'Actions unavailable.')} <button type="button" className="text-link" onClick={onRefreshActions}>{t('Thử lại', 'Retry')}</button></div>}
       {actionsLoaded && !actionsLoadError && (unscheduled.length ? <ul className="calendar-context__list">{unscheduled.map((action) => <li key={action.id}>
-        <strong>{action.title}</strong><span>{[goals.find((goal) => goal.id === action.goalId)?.title, projects.find((project) => project.id === action.projectId)?.name].filter(Boolean).join(' · ') || 'Standalone Action'}</span>
-        <div><span className={`calendar-status calendar-status--${action.status.toLowerCase()}`}>{statusLabel(action)}</span><Button type="button" variant="quiet" onClick={() => beginCreate(action)}>Schedule</Button></div>
-      </li>)}</ul> : <p className="empty-line">Every open Action already has a schedule.</p>)}
+        <strong>{action.title}</strong><span>{[goals.find((goal) => goal.id === action.goalId)?.title, projects.find((project) => project.id === action.projectId)?.name].filter(Boolean).join(' · ') || t('Công việc lẻ', 'Standalone Action')}</span>
+        <div><span className={`calendar-status calendar-status--${action.status.toLowerCase()}`}>{translateStatus(action.status, lang)}</span><Button type="button" variant="quiet" onClick={() => beginCreate(action)}>{t('Xếp lịch', 'Schedule')}</Button></div>
+      </li>)}</ul> : <p className="empty-line">{t('Mọi công việc đang mở đều đã được xếp khung giờ.', 'Every open Action already has a schedule.')}</p>)}
       {draft && <form className="calendar-schedule-form" onSubmit={(event) => void saveSchedule(event)}>
-        <strong>{draft.schedule ? 'Edit scheduled Action' : 'Schedule an Action'}</strong>
+        <strong>{draft.schedule ? t('Sửa khung giờ', 'Edit scheduled Action') : t('Xếp khung giờ mới', 'Schedule an Action')}</strong>
         <small>{actions.find((action) => action.id === draft.actionId)?.title}</small>
-        <label className="field"><span>Date</span><input type="date" value={draft.date} required onChange={(event) => setDraft({ ...draft, date: event.target.value })} /></label>
-        <div className="calendar-schedule-form__times"><label className="field"><span>Start</span><input type="time" value={draft.start} required onChange={(event) => setDraft({ ...draft, start: event.target.value })} /></label><label className="field"><span>End</span><input type="time" value={draft.end} required onChange={(event) => setDraft({ ...draft, end: event.target.value })} /></label></div>
-        <div className="calendar-schedule-form__actions"><Button type="button" variant="quiet" onClick={() => setDraft(null)}>Cancel</Button><button className="button button--primary" disabled={saving}>{saving ? 'Saving…' : draft.schedule ? 'Save time' : 'Add schedule'}</button></div>
+        <label className="field"><span>{t('Ngày', 'Date')}</span><input type="date" value={draft.date} required onChange={(event) => setDraft({ ...draft, date: event.target.value })} /></label>
+        <div className="calendar-schedule-form__times"><label className="field"><span>{t('Bắt đầu', 'Start')}</span><input type="time" value={draft.start} required onChange={(event) => setDraft({ ...draft, start: event.target.value })} /></label><label className="field"><span>{t('Kết thúc', 'End')}</span><input type="time" value={draft.end} required onChange={(event) => setDraft({ ...draft, end: event.target.value })} /></label></div>
+        <div className="calendar-schedule-form__actions"><Button type="button" variant="quiet" onClick={() => setDraft(null)}>{t('Hủy', 'Cancel')}</Button><button className="button button--primary" disabled={saving}>{saving ? t('Đang lưu…', 'Saving…') : draft.schedule ? t('Lưu giờ', 'Save time') : t('Thêm lịch', 'Add schedule')}</button></div>
       </form>}
     </aside>
   </div>;

@@ -5,6 +5,7 @@ import { Toast } from '../components/ui/Toast';
 import AssistantPanel from '../features/assistant/AssistantPanel';
 import FloatingAIButton from '../features/assistant/FloatingAIButton';
 import type { Notice } from '../hooks/useNotice';
+import { useI18n } from '../lib/i18n';
 import type { UserContext, Workspace } from '../types/domain';
 import { getPageMeta, type Page } from './navigation';
 
@@ -14,11 +15,16 @@ interface AppLayoutProps {
   user: UserContext;
   workspace: Workspace | null;
   selectedProjectName?: string | null;
+  todayPendingCount?: number;
+  overdueCount?: number;
+  unscheduledCount?: number;
   headingActions?: ReactNode;
   notice: Notice;
   onDismissNotice: () => void;
   onLogout: () => void;
   onManageWorkspaces: () => void;
+  onLaunchAIDiscovery: (prompt: string) => void;
+  onLaunchAISmartSchedule: () => void;
   children: ReactNode;
 }
 
@@ -28,16 +34,22 @@ export function AppLayout({
   user,
   workspace,
   selectedProjectName,
+  todayPendingCount = 0,
+  overdueCount = 0,
+  unscheduledCount = 0,
   headingActions,
   notice,
   onDismissNotice,
   onLogout,
   onManageWorkspaces,
+  onLaunchAIDiscovery,
+  onLaunchAISmartSchedule,
   children,
 }: AppLayoutProps) {
+  const { lang } = useI18n();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [isAIOpen, setIsAIOpen] = useState(false);
-  const pageMeta = getPageMeta(page);
+  const pageMeta = getPageMeta(page, lang);
 
   const breadcrumbTitle =
     page === 'goals' && selectedProjectName
@@ -54,6 +66,7 @@ export function AppLayout({
           setPage={setPage}
           user={user}
           workspace={workspace}
+          todayPendingCount={todayPendingCount}
           onLogout={onLogout}
           mobileOpen={mobileOpen}
           closeMobile={() => setMobileOpen(false)}
@@ -83,8 +96,19 @@ export function AppLayout({
           <Toast notice={notice} onDismiss={onDismissNotice} />
         </section>
       </main>
-      {!isAIOpen && <FloatingAIButton onClick={() => setIsAIOpen(true)} />}
-      <AssistantPanel isOpen={isAIOpen} onClose={() => setIsAIOpen(false)} />
+      {page !== 'workspaces' && !isAIOpen && (
+        <FloatingAIButton onClick={() => setIsAIOpen(true)} />
+      )}
+      {page !== 'workspaces' && (
+        <AssistantPanel
+          isOpen={isAIOpen}
+          onClose={() => setIsAIOpen(false)}
+          overdueCount={overdueCount}
+          unscheduledCount={unscheduledCount}
+          onLaunchDiscovery={onLaunchAIDiscovery}
+          onLaunchSmartSchedule={onLaunchAISmartSchedule}
+        />
+      )}
     </div>
   );
 }

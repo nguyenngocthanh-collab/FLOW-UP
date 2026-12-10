@@ -3,6 +3,7 @@ import { sendError, sendSuccess } from "../http.ts";
 import type { RouteHandler } from "../types.ts";
 import type { AIOperationType, AIProposalSelection } from "../../modules/ai-orchestration/index.ts";
 import { AIOrchestrationError } from "../../modules/ai-orchestration/index.ts";
+import { analyzeAndPlanSchedule, type CapacitySettings } from "../../modules/planning/smart-scheduler.ts";
 
 function aiStatus(code: string): number {
   if (code === "AI_UNAUTHENTICATED") return 401;
@@ -85,5 +86,85 @@ export function registerAIRoutes(router: Router): void {
       const failure = error instanceof AIOrchestrationError ? error : new AIOrchestrationError("AI_PROPOSAL_APPLICATION_FAILED", "Unable to apply proposal.");
       sendError(ctx.res, aiStatus(failure.code), failure.code, failure.message, ctx.corsOrigin);
     }
+  });
+
+  router.post("/api/ai/smart-schedule", async (ctx) => {
+    const body = bodyObject(ctx.body) ?? {};
+    try {
+      const actionsRes = await ctx.container.actionService.listActions(ctx.user!, {});
+      if (!actionsRes.success) {
+        sendError(ctx.res, 400, actionsRes.error.code, actionsRes.error.message, ctx.corsOrigin);
+        return;
+      }
+      const schedules = await ctx.container.planningService.getSchedulesByDateRange(
+        ctx.user!,
+        { startDate: "0001-01-01", endDate: "9999-12-31" },
+      );
+      const settings: Partial<CapacitySettings> = {
+        ...(typeof body.dailyCapacityMinutes === "number" ? { dailyCapacityMinutes: body.dailyCapacityMinutes } : {}),
+        ...(typeof body.workStartHour === "number" ? { workStartHour: body.workStartHour } : {}),
+        ...(typeof body.workEndHour === "number" ? { workEndHour: body.workEndHour } : {}),
+        ...(typeof body.maxContinuousMinutes === "number" ? { maxContinuousMinutes: body.maxContinuousMinutes } : {}),
+        ...(typeof body.bufferMinutes === "number" ? { bufferMinutes: body.bufferMinutes } : {}),
+        lang: body.lang === "en" ? "en" : "vi",
+      };
+      const today = typeof body.today === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.today) ? body.today : undefined;
+      const analysis = analyzeAndPlanSchedule(actionsRes.data, schedules, settings, today);
+      sendSuccess(ctx.res, analysis, 200, ctx.corsOrigin);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unable to analyze schedule.";
+      sendError(ctx.res, 500, "SMART_SCHEDULE_ERROR", message, ctx.corsOrigin);
+    }
+  });
+
+  router.post("/api/ai/smart-schedule/apply", async (ctx) => {
+    const body = bodyObject(ctx.body);
+    const schedulesToCreate = Array.isArray(body?.schedules) ? body.schedules : [];
+    const reschedules = Array.isArray(body?.reschedules) ? body.reschedules : [];
+    const results: Array<{ id: string; success: boolean; error?: string }> = [];
+
+    for (const raw of schedulesToCreate) {
+      const item = bodyObject(raw);
+      if (!item || typeof item.actionId !== "string" || typeof item.startAt !== "string" || typeof item.endAt !== "string") continue;
+      const id = typeof item.id === "string" ? item.id : item.actionId;
+      try {
+        await ctx.container.planningService.createSchedule(ctx.user!, {
+          actionId: item.actionId,
+          startAt: item.startAt,
+          endAt: item.endAt,
+          dailyPlanId: null,
+        });
+        results.push({ id, success: true });
+      } catch (error) {
+        results.push({ id, success: false, error: error instanceof Error ? error.message : "Schedule conflict" });
+      }
+    }
+
+    for (const raw of reschedules) {
+      const item = bodyObject(raw);
+      if (!item || typeof item.actionId !== "string") continue;
+      const id = typeof item.id === "string" ? item.id : item.actionId;
+      try {
+        if (item.kind === "MOVE_SCHEDULE" && typeof item.scheduleId === "string" && typeof item.proposedStartAt === "string" && typeof item.proposedEndAt === "string") {
+          await ctx.container.planningService.updateSchedule(ctx.user!, item.scheduleId, {
+            startAt: item.proposedStartAt,
+            endAt: item.proposedEndAt,
+            dailyPlanId: null,
+          });
+          results.push({ id, success: true });
+        } else if (item.kind === "SHIFT_DUE_DATE" && typeof item.toDate === "string") {
+          const updated = await ctx.container.actionService.updateAction(ctx.user!, item.actionId, {
+            dueDate: item.toDate,
+            scheduledDate: item.toDate,
+          });
+          if (!updated.success) throw new Error(updated.error.message);
+          results.push({ id, success: true });
+        }
+      } catch (error) {
+        results.push({ id, success: false, error: error instanceof Error ? error.message : "Reschedule failed" });
+      }
+    }
+
+    sendSuccess(ctx.res, { appliedCount: results.filter((r) => r.success).length, results }, 200, ctx.corsOrigin);
   });
 }

@@ -16,7 +16,10 @@ import type {
   ProgressSummary,
   Project,
   ProjectStatus,
+  RescheduleSuggestion,
   Schedule,
+  SmartScheduleAnalysis,
+  ProposedScheduleSlot,
   UserContext,
   Workspace,
 } from '../types/domain';
@@ -40,7 +43,10 @@ export type {
   ProgressSummary,
   Project,
   ProjectStatus,
+  RescheduleSuggestion,
   Schedule,
+  SmartScheduleAnalysis,
+  ProposedScheduleSlot,
   UserContext,
   Workspace,
 } from '../types/domain';
@@ -157,6 +163,8 @@ export const api = {
   workspaces: () => get<Workspace[]>('/api/workspaces'),
   createWorkspace: (name: string) =>
     post<Workspace>('/api/workspaces', { name }),
+  createDemoWorkspace: (lang: 'vi' | 'en' = 'vi') =>
+    post<Workspace>('/api/workspaces/demo-seed', { lang }),
   deleteWorkspace: (id: string) =>
     del<{ deleted: boolean }>(`/api/workspaces/${encodeURIComponent(id)}`),
   currentWorkspace: () => get<Workspace>('/api/workspaces/current'),
@@ -373,6 +381,23 @@ export const api = {
     }>(`/api/ai/proposals/${encodeURIComponent(id)}/apply`, { selection }),
   rejectAIProposal: (id: string) =>
     post<AIProposal>(`/api/ai/proposals/${encodeURIComponent(id)}/reject`),
+  analyzeSmartSchedule: (body: {
+    dailyCapacityMinutes?: number;
+    workStartHour?: number;
+    workEndHour?: number;
+    maxContinuousMinutes?: number;
+    bufferMinutes?: number;
+    lang?: 'vi' | 'en';
+    today?: string;
+  } = {}) => post<SmartScheduleAnalysis>('/api/ai/smart-schedule', body),
+  applySmartSchedule: (body: {
+    schedules?: ProposedScheduleSlot[];
+    reschedules?: RescheduleSuggestion[];
+  }) =>
+    post<{ appliedCount: number; results: Array<{ id: string; success: boolean; error?: string }> }>(
+      '/api/ai/smart-schedule/apply',
+      body,
+    ),
 
   // Planning
   createDailyPlan: (date: string) =>

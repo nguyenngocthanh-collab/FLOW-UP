@@ -25,9 +25,9 @@ aside.assistant-panel {
   flex-direction: column;
   width: min(440px, 100vw);
   height: 100dvh;
-  background: #ffffff;
-  border-left: 1px solid #e5e7eb;
-  box-shadow: -8px 0 32px rgba(15, 23, 42, 0.12);
+  background: var(--surface);
+  border-left: 1px solid var(--line);
+  box-shadow: var(--shadow);
   transform: translateX(105%);
   visibility: hidden;
   transition: transform 0.28s ease, visibility 0.28s ease;
@@ -44,7 +44,7 @@ aside.assistant-panel--open {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  border-bottom: 1px solid #e5e7eb;
+  border-bottom: 1px solid var(--line);
 }
 
 .assistant-panel__identity {
@@ -59,23 +59,23 @@ aside.assistant-panel--open {
   display: grid;
   place-items: center;
   border-radius: 13px;
-  background: #eff6ff;
-  color: #2563eb;
-  font-size: 23px;
+  background: var(--green-soft);
+  color: var(--green);
+  font-size: 20px;
 }
 
 .assistant-panel__identity h2 {
   margin: 0;
-  color: #111827;
+  color: var(--ink);
   font-size: 15px;
-  font-weight: 650;
+  font-weight: 700;
 }
 
 .assistant-panel__identity span {
   display: block;
-  margin-top: 4px;
-  color: #6b7280;
-  font-size: 12px;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 11px;
 }
 
 .assistant-panel__close {
@@ -84,8 +84,8 @@ aside.assistant-panel--open {
   border: 0;
   border-radius: 9px;
   background: transparent;
-  color: #6b7280;
-  font-size: 25px;
+  color: var(--muted);
+  font-size: 24px;
   cursor: pointer;
 }
 

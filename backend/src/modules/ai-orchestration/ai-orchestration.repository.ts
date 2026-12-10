@@ -29,7 +29,7 @@ export interface AIUsageReservation {
 
 export interface AIProposalDomainApplier {
   validateProposal(userId: string, proposal: AIProposal, selection: AIProposalSelection): Promise<void>;
-  applyApprovedProposal(userId: string, proposal: AIProposal, selection: AIProposalSelection): Promise<AIProposalApplicationResult>;
+  applyApprovedProposal(userId: string, proposal: AIProposal, selection: AIProposalSelection, workspaceId?: string): Promise<AIProposalApplicationResult>;
 }
 
 export interface AIOrchestrationRules {

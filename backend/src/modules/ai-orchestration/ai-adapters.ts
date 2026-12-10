@@ -210,7 +210,9 @@ export class GoalDiscoveryOutputValidator implements AIOutputValidator {
           (typeof item.targetValue === "number" && !Number.isFinite(item.targetValue)) ||
           (item.targetValue !== null &&
             typeof item.targetValue !== "undefined" &&
-            typeof item.valueType !== typeof item.targetValue) ||
+            !((item.valueType === "NUMBER" && typeof item.targetValue === "number") ||
+              (item.valueType === "TEXT" && typeof item.targetValue === "string") ||
+              (item.valueType === "BOOLEAN" && typeof item.targetValue === "boolean"))) ||
           (item.valueType !== "NUMBER" && item.unit !== null)
         ) {
           return {
@@ -392,13 +394,14 @@ export class GoalProposalDomainApplier implements AIProposalDomainApplier {
   async applyApprovedProposal(
     userId: string,
     proposal: AIProposal,
-    selection: AIProposalSelection
+    selection: AIProposalSelection,
+    workspaceId?: string
   ): Promise<AIProposalApplicationResult> {
     const data = record(selection.editedData ?? proposal.proposalData)!;
     const items = (data.items as ProposalItem[]).filter((item) =>
       selection.selectedItemIds.includes(item.id)
     );
-    const user = { userId, email: null, isAuthenticated: true as const };
+    const user = { userId, email: null, isAuthenticated: true as const, ...(workspaceId ? { workspaceId } : {}) };
     const ids = new Map<string, { type: ProposalItem["type"]; id: string }>();
     const processed = new Set<string>();
     for (const result of (

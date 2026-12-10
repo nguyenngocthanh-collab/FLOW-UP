@@ -353,9 +353,9 @@
 
 .gw-inspector {
   position: sticky;
-  top: 16px;
+  top: 76px;
   padding: 20px 22px;
-  max-height: calc(100vh - 36px);
+  max-height: calc(100vh - 96px);
   overflow-y: auto;
 }
 
