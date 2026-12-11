@@ -21,12 +21,15 @@ import {
   DEFAULT_TIMEZONE,
   addDaysISO,
   formatDateInTimezone,
+  localDateTimeToISO,
+  minuteOfDayInTimezone,
   normalizeTimezone,
   timeStringInTimezone,
 } from "../planning/timezone-utils.ts";
 import { getAgentConfig, type AgentModelRole } from "./agent-config.ts";
 import {
   evaluateOperationBatch,
+  evaluatePlannedOperations,
   executeAgentOperations,
   toolCallToOperations,
   undoAgentOperations,
@@ -37,6 +40,25 @@ import {
   type TradeOffChoice,
   type UndoRecord,
 } from "./agent-operations.ts";
+import {
+  buildAmbiguousDraftQuickReplies,
+  buildEmotionalQuickReplies,
+  detectAmbiguousShortInput,
+  extractConstraintsFromText,
+  formatConstraintsForPrompt,
+  hasMeaningfulConstraints,
+  mergeExtractedConstraints,
+  parseDeclareConstraintsArgs,
+  toHardConstraintsInput,
+  type AgentQuickReply,
+  type ExtractedConstraints,
+  type HardConstraintsInput,
+} from "./constraint-extractor.ts";
+import {
+  planScheduleDeterministic,
+  rebalanceOverloadDeterministic,
+  rescheduleRangeDeterministic,
+} from "./deterministic-planners.ts";
 import { routeAgentTurn, type AgentRouteKind } from "./agent-router.ts";
 import { isRecord, scoreTitleMatch, validateAskUserArgs, type AskQuestionItem } from "./agent-schema.ts";
 import { buildStaticSystemPrompt, type ScreenContextInput } from "./agent-system-prompt.ts";
@@ -101,6 +123,8 @@ export interface AgentChatResponse {
   };
   warnings?: string[];
   assumptions?: string[];
+  quickReplies?: AgentQuickReply[];
+  extractedConstraints?: ExtractedConstraints;
   citations?: GroundedCitation[];
   memoryUpdates?: Array<{
     id?: string;
@@ -132,7 +156,53 @@ const TERMINAL_SUMMARY_TOOLS = new Set([
   "split_action",
   "save_thinking_record",
   "record_capacity_feedback",
+  "plan_schedule",
+  "reschedule_range",
+  "rebalance_overload",
 ]);
+
+const PLANNER_TOOL_NAMES = new Set([
+  "plan_schedule",
+  "reschedule_range",
+  "rebalance_overload",
+]);
+
+const SCHEDULE_REPAIRABLE_OP_KINDS = new Set<AgentOperation["kind"]>([
+  "SCHEDULE_ACTION",
+  "CREATE_SCHEDULED_EVENT",
+  "MOVE_SCHEDULE",
+]);
+
+function getMaxTurnsForRoute(route: AgentRouteKind, configuredMax: number): number {
+  return Math.min(configuredMax, route === "PLANNER" ? 6 : 3);
+}
+
+function mergeHardConstraints(
+  base: HardConstraintsInput,
+  extra?: Partial<HardConstraintsInput>,
+): HardConstraintsInput {
+  if (!extra) return base;
+  return {
+    hardDeadlines: [...(base.hardDeadlines ?? []), ...(extra.hardDeadlines ?? [])],
+    fixedBusySlots: [...(base.fixedBusySlots ?? []), ...(extra.fixedBusySlots ?? [])],
+    maxDailyMinutes:
+      base.maxDailyMinutes !== undefined && extra.maxDailyMinutes !== undefined
+        ? Math.min(base.maxDailyMinutes, extra.maxDailyMinutes)
+        : (extra.maxDailyMinutes ?? base.maxDailyMinutes),
+    maxContinuousMinutes:
+      base.maxContinuousMinutes !== undefined && extra.maxContinuousMinutes !== undefined
+        ? Math.min(base.maxContinuousMinutes, extra.maxContinuousMinutes)
+        : (extra.maxContinuousMinutes ?? base.maxContinuousMinutes),
+    noWorkAfterMinute:
+      base.noWorkAfterMinute !== undefined && extra.noWorkAfterMinute !== undefined
+        ? Math.min(base.noWorkAfterMinute, extra.noWorkAfterMinute)
+        : (extra.noWorkAfterMinute ?? base.noWorkAfterMinute),
+    noWorkBeforeMinute:
+      base.noWorkBeforeMinute !== undefined && extra.noWorkBeforeMinute !== undefined
+        ? Math.max(base.noWorkBeforeMinute, extra.noWorkBeforeMinute)
+        : (extra.noWorkBeforeMinute ?? base.noWorkBeforeMinute),
+  };
+}
 
 function stableStringify(value: unknown): string {
   if (value === null || typeof value !== "object") {
@@ -473,14 +543,31 @@ export class UniversalAgentService {
       await ensureWorkspaceLoaded();
     };
 
+    let turnConstraints = extractConstraintsFromText(userText, { today, timeZone });
+    let constraintsDeclaredByTool = false;
+    const ambiguousMeta = detectAmbiguousShortInput(userText, {
+      hasAnswers,
+      hasHistory: Boolean(input.sessionId || (Array.isArray(input.history) && input.history.length > 0)),
+      routeSignals: routeDecision.signals,
+    });
+
+    const constraintsHint =
+      userText.length > 100 && hasMeaningfulConstraints(turnConstraints) && activeRoute !== "CHITCHAT_INFO"
+        ? formatConstraintsForPrompt(turnConstraints)
+        : "";
+
     const conversation: LLMConversationMessage[] = [
       ...mergedHistory,
-      { role: "user", text: `${turnContextBlock}\n\n${userText}` },
+      {
+        role: "user",
+        text: constraintsHint ? `${turnContextBlock}\n${constraintsHint}\n\n${userText}` : `${turnContextBlock}\n\n${userText}`,
+      },
     ];
 
     const stagedOps: AgentOperation[] = [];
     const collectedCitations: GroundedCitation[] = [];
     const loopAssumptions: string[] = [];
+    let plannerProvidedChoices: TradeOffChoice[] = [];
     const readToolCache = new Map<string, Record<string, unknown>>();
     const readInFlight = new Map<string, Promise<Record<string, unknown>>>();
     let askQuestionsPayload: { reply?: string; questions: AskQuestionItem[] } | null = null;
@@ -488,13 +575,17 @@ export class UniversalAgentService {
     let repairCount = 0;
     let webLookupCount = 0;
     let summaryOnlyNextTurn = false;
+    let selfRepairUsed = false;
+    let pendingRepairReplace = false;
+    let previousAssistantText = "";
     let preflightEval:
       | { opCount: number; result: Awaited<ReturnType<typeof evaluateOperationBatch>> }
       | null = null;
 
-    for (let turn = 0; turn < cfg.maxAgentTurns; turn++) {
+    for (let turn = 0; turn < getMaxTurnsForRoute(activeRoute, cfg.maxAgentTurns); turn++) {
       const t0 = Date.now();
       stepCount++;
+      const maxTurnsForCurrentRoute = getMaxTurnsForRoute(activeRoute, cfg.maxAgentTurns);
       let llmTurn;
       try {
         llmTurn = await activeClient.chatWithTools!({
@@ -546,7 +637,107 @@ export class UniversalAgentService {
       }
 
       if (!llmTurn.toolCalls || llmTurn.toolCalls.length === 0) {
-        finalAssistantText = llmTurn.text?.trim() || "";
+        const candidateText = llmTurn.text?.trim() || "";
+        // Server-enforced 1-round Auto Self-Repair if staged schedule ops have repairable conflicts
+        if (
+          stagedOps.length > 0 &&
+          !selfRepairUsed &&
+          !pendingRepairReplace &&
+          turn + 1 < maxTurnsForCurrentRoute &&
+          activeRoute === "PLANNER"
+        ) {
+          const { reality: repairReality, capacity: repairCap } = await ensureWorkspaceLoaded();
+          const repairCheck = evaluatePlannedOperations(stagedOps, {
+            today,
+            timeZone,
+            lang,
+            capacity: repairCap,
+            actions: repairReality.actions,
+            schedules: repairReality.schedules,
+            goals: repairReality.goals,
+            projects: repairReality.projects,
+            milestones: repairReality.milestones,
+            hardConstraints: toHardConstraintsInput(turnConstraints),
+            assumptions: loopAssumptions,
+            isAmbiguousShort: ambiguousMeta.isAmbiguousShort,
+          });
+          if (repairCheck.valid && repairCheck.hasRepairableConflicts) {
+            selfRepairUsed = true;
+            pendingRepairReplace = true;
+            previousAssistantText = candidateText;
+
+            const mergedBusy = [
+              ...(repairCap.busyWindows ?? []),
+              ...(turnConstraints.fixedBusySlots
+                .filter((s) => !s.date && s.daysOfWeek && s.daysOfWeek.length > 0)
+                .map((s) => ({
+                  daysOfWeek: s.daysOfWeek!,
+                  startMinute: s.startMinute,
+                  endMinute: s.endMinute,
+                  label: s.label,
+                }))),
+            ];
+            const nowForRepair =
+              today === formatDateInTimezone(new Date(), timeZone)
+                ? new Date()
+                : new Date(localDateTimeToISO(today, repairCap.workStartHour, 0, timeZone));
+            const topFreeSlots = findConflictFreeSlots(repairReality.actions, repairReality.schedules, {
+              startDate: today,
+              endDate: addDaysISO(today, 6),
+              durationMinutes: Math.min(60, turnConstraints.maxContinuousMinutes ?? 60),
+              settings: {
+                dailyCapacityMinutes: Math.min(
+                  repairCap.dailyCapacityMinutes,
+                  turnConstraints.maxDailyMinutes ?? repairCap.dailyCapacityMinutes,
+                ),
+                workStartHour:
+                  turnConstraints.noWorkBeforeMinute !== undefined
+                    ? Math.max(repairCap.workStartHour, Math.ceil(turnConstraints.noWorkBeforeMinute / 60))
+                    : repairCap.workStartHour,
+                workEndHour:
+                  turnConstraints.noWorkAfterMinute !== undefined
+                    ? Math.min(repairCap.workEndHour, Math.floor(turnConstraints.noWorkAfterMinute / 60))
+                    : repairCap.workEndHour,
+                maxContinuousMinutes: Math.min(
+                  repairCap.maxContinuousMinutes,
+                  turnConstraints.maxContinuousMinutes ?? repairCap.maxContinuousMinutes,
+                ),
+                bufferMinutes: repairCap.bufferMinutes,
+                busyWindows: mergedBusy,
+                timeZone,
+                now: nowForRepair,
+              },
+              maxResults: 5,
+            }).filter((slot) => {
+              const min = minuteOfDayInTimezone(slot.startAt, timeZone);
+              if (turnConstraints.noWorkAfterMinute !== undefined && min + slot.durationMinutes > turnConstraints.noWorkAfterMinute) {
+                return false;
+              }
+              if (turnConstraints.noWorkBeforeMinute !== undefined && min < turnConstraints.noWorkBeforeMinute) {
+                return false;
+              }
+              return true;
+            });
+
+            if (candidateText) {
+              conversation.push({ role: "assistant", text: candidateText });
+            }
+            const conflictLines = [
+              ...repairCheck.conflicts.map(
+                (c) => `- ${c.existingActionTitle} (${timeStringInTimezone(c.existingStartAt, timeZone)}-${timeStringInTimezone(c.existingEndAt, timeZone)}) vs ${c.incomingTitle}`,
+              ),
+              ...repairCheck.hardConstraintViolations.map((v) => `- ${v.message}`),
+            ];
+            const slotLines = topFreeSlots.map((s) => `${s.date} ${s.startLocal}-${s.endLocal}`);
+            conversation.push({
+              role: "user",
+              text: `[AUTO_SELF_REPAIR] Server validation found repairable schedule/constraint conflicts:\n${conflictLines.join("\n")}\nTop conflict-free slots: ${slotLines.join(" | ") || "none in 7d"}.\nPlease adjust the conflicting schedule operation(s) once into conflict-free slots, or reply concisely without calling tools if the user explicitly wants to review trade-off options.`,
+            });
+            continue;
+          }
+        }
+
+        finalAssistantText = candidateText || previousAssistantText;
         break;
       }
       summaryOnlyNextTurn = false;
@@ -559,7 +750,8 @@ export class UniversalAgentService {
       });
 
       // Auto-escalate if current non-PLANNER route calls an out-of-subset tool or a complex multi-tool batch
-      if (activeRoute !== "PLANNER") {
+      // NEVER escalate EMOTIONAL_SUPPORT out of its hard mutation-free guardrail.
+      if (activeRoute !== "PLANNER" && activeRoute !== "EMOTIONAL_SUPPORT") {
         const hasOutOfSubsetTool = llmTurn.toolCalls.some((tc) => !allowedToolNames.has(tc.name));
         const isComplexBatch = activeRoute === "FAST_ACTION" && llmTurn.toolCalls.length > 2;
         if (hasOutOfSubsetTool || isComplexBatch) {
@@ -567,9 +759,9 @@ export class UniversalAgentService {
         }
       }
 
-      // Ensure workspace reality is loaded if any tool needs it (non-get_saved_context, non-ask_user)
+      // Ensure workspace reality is loaded if any tool needs it (non-get_saved_context, non-ask_user, non-declare_constraints)
       const needsWorkspaceForTools = llmTurn.toolCalls.some(
-        (tc) => tc.name !== "ask_user" && tc.name !== "get_saved_context",
+        (tc) => tc.name !== "ask_user" && tc.name !== "get_saved_context" && tc.name !== "declare_constraints",
       );
       if (needsWorkspaceForTools) {
         await ensureWorkspaceLoaded();
@@ -583,6 +775,8 @@ export class UniversalAgentService {
       let hitUnrecoverableRepair = false;
       let hasReadToolInTurn = false;
       let hasWriteErrorInTurn = false;
+      const turnScheduleReplacers: AgentOperation[] = [];
+      const turnNonScheduleOps: AgentOperation[] = [];
 
       // Prepare parallel read tool invocations while keeping exact order
       const readTasks: Array<Promise<void>> = [];
@@ -610,6 +804,45 @@ export class UniversalAgentService {
           askQuestionsPayload = parsedAsk.value;
           stopLoopForAsk = true;
           orderedResults[i] = { id: tc.id, name: tc.name, response: { handedToUser: true } };
+          continue;
+        }
+
+        if (tc.name === "declare_constraints") {
+          const tcStart = Date.now();
+          const declared = parseDeclareConstraintsArgs(tc.args);
+          turnConstraints = mergeExtractedConstraints(turnConstraints, declared);
+          constraintsDeclaredByTool = true;
+          readToolCache.clear();
+          orderedLogs[i] = { name: tc.name, durationMs: Date.now() - tcStart, cached: false, ok: true };
+          orderedResults[i] = {
+            id: tc.id,
+            name: tc.name,
+            response: {
+              accepted: true,
+              constraints: turnConstraints,
+            },
+          };
+          continue;
+        }
+
+        // Hard lock on EMOTIONAL_SUPPORT: never allow task/schedule mutations
+        if (
+          activeRoute === "EMOTIONAL_SUPPORT" &&
+          !READ_ONLY_TOOL_NAMES.has(tc.name) &&
+          tc.name !== "save_thinking_record" &&
+          tc.name !== "record_capacity_feedback"
+        ) {
+          const tcStart = Date.now();
+          orderedLogs[i] = { name: tc.name, durationMs: Date.now() - tcStart, cached: false, ok: false };
+          orderedResults[i] = {
+            id: tc.id,
+            name: tc.name,
+            response: {
+              blocked: true,
+              reason:
+                "EMOTIONAL_SUPPORT_NO_MUTATION: Auto-modifying or deleting tasks/schedules is forbidden on emotional support turns. Validate feelings and offer gentle quick-reply choices.",
+            },
+          };
           continue;
         }
 
@@ -661,12 +894,14 @@ export class UniversalAgentService {
                 goalMap,
                 projectMap,
                 milestoneMap,
+                scheduleMap,
+                hardConstraints: toHardConstraintsInput(turnConstraints),
                 llmClient: activeClient,
                 onCitations: (citations) => collectedCitations.push(...citations),
                 onAssumption: (msg) => loopAssumptions.push(msg),
               }).then((res) => {
                 const ok = !(typeof res.error === "string" && res.error.length > 0);
-                if (ok && tc.name !== "web_lookup_reference") {
+                if (ok && tc.name !== "web_lookup_reference" && tc.name !== "simulate_changes") {
                   readToolCache.set(cacheKey, res);
                 }
                 readInFlight.delete(cacheKey);
@@ -692,7 +927,141 @@ export class UniversalAgentService {
           continue;
         }
 
-        // Write tool -> convert & validate strictly; feed errors back into repair loop
+        // Deterministic Planner tools (plan_schedule, reschedule_range, rebalance_overload)
+        if (PLANNER_TOOL_NAMES.has(tc.name)) {
+          const tcStart = Date.now();
+          const { reality: pReality, capacity: pCap } = await ensureWorkspaceLoaded();
+          const plannerCtx = {
+            today,
+            timeZone,
+            lang,
+            capacity: pCap,
+            actions: pReality.actions,
+            schedules: pReality.schedules,
+            hardConstraints: toHardConstraintsInput(turnConstraints),
+          };
+          const args = isRecord(tc.args) ? tc.args : {};
+          const dryRun = Boolean(args.dryRun);
+
+          if (tc.name === "plan_schedule") {
+            const planned = planScheduleDeterministic(plannerCtx, {
+              actionIds: Array.isArray(args.actionIds) ? (args.actionIds as string[]) : undefined,
+              filter:
+                args.filter === "overdue" || args.filter === "unscheduled_high" || args.filter === "all_unscheduled"
+                  ? args.filter
+                  : undefined,
+              startDate: typeof args.startDate === "string" ? args.startDate : undefined,
+              endDate: typeof args.endDate === "string" ? args.endDate : undefined,
+              preference:
+                args.preference === "morning" || args.preference === "afternoon" || args.preference === "spread"
+                  ? args.preference
+                  : undefined,
+            });
+            if (!dryRun && planned.operations.length > 0) {
+              if (pendingRepairReplace) {
+                turnScheduleReplacers.push(...planned.operations);
+              } else {
+                stagedOps.push(...planned.operations);
+              }
+            }
+            if (planned.unfitActions.length > 0) {
+              loopAssumptions.push(planned.summary);
+            }
+            orderedLogs[i] = { name: tc.name, durationMs: Date.now() - tcStart, cached: false, ok: true };
+            orderedResults[i] = {
+              id: tc.id,
+              name: tc.name,
+              response: {
+                staged: !dryRun && planned.operations.length > 0,
+                scheduledCount: planned.scheduled.length,
+                unfitCount: planned.unfitActions.length,
+                shortfallMinutes: planned.shortfallMinutes,
+                scheduled: planned.scheduled,
+                unfitActions: planned.unfitActions,
+                summary: planned.summary,
+              },
+            };
+            continue;
+          }
+
+          if (tc.name === "reschedule_range") {
+            const fromDate = typeof args.fromDate === "string" ? args.fromDate : today;
+            const resched = rescheduleRangeDeterministic(plannerCtx, {
+              fromDate,
+              fromEndDate: typeof args.fromEndDate === "string" ? args.fromEndDate : undefined,
+              toDate: typeof args.toDate === "string" ? args.toDate : undefined,
+              strategy:
+                args.strategy === "move_all_spread" ||
+                args.strategy === "keep_urgent_move_rest" ||
+                args.strategy === "defer_low_medium"
+                  ? args.strategy
+                  : undefined,
+            });
+            if (!dryRun && resched.operations.length > 0) {
+              if (pendingRepairReplace) {
+                turnScheduleReplacers.push(...resched.operations);
+              } else {
+                stagedOps.push(...resched.operations);
+              }
+              if (resched.targetDateOverloaded && resched.alternatives.length > 0) {
+                plannerProvidedChoices = resched.alternatives;
+              }
+            }
+            orderedLogs[i] = { name: tc.name, durationMs: Date.now() - tcStart, cached: false, ok: true };
+            orderedResults[i] = {
+              id: tc.id,
+              name: tc.name,
+              response: {
+                staged: !dryRun && resched.operations.length > 0,
+                movedCount: resched.movedCount,
+                keptCount: resched.keptCount,
+                unfitCount: resched.unfitCount,
+                targetDateOverloaded: resched.targetDateOverloaded,
+                targetOverloadMinutes: resched.targetOverloadMinutes,
+                warnings: resched.warnings,
+                alternativesCount: resched.alternatives.length,
+                summary: resched.summary,
+              },
+            };
+            continue;
+          }
+
+          // rebalance_overload
+          const rebalanced = rebalanceOverloadDeterministic(plannerCtx, {
+            startDate: typeof args.startDate === "string" ? args.startDate : undefined,
+            horizonDays: typeof args.horizonDays === "number" ? args.horizonDays : undefined,
+          });
+          if (!dryRun && rebalanced.choices.length > 0) {
+            const rec = rebalanced.choices.find((c) => c.isRecommended) ?? rebalanced.choices[0];
+            if (pendingRepairReplace) {
+              turnScheduleReplacers.push(...rec.operations);
+            } else {
+              stagedOps.push(...rec.operations);
+            }
+            plannerProvidedChoices = rebalanced.choices;
+          }
+          orderedLogs[i] = { name: tc.name, durationMs: Date.now() - tcStart, cached: false, ok: true };
+          orderedResults[i] = {
+            id: tc.id,
+            name: tc.name,
+            response: {
+              staged: !dryRun && rebalanced.choices.length > 0,
+              hasOverload: rebalanced.hasOverload,
+              overloadedDays: rebalanced.overloadedDays,
+              totalDeficitMinutes: rebalanced.totalDeficitMinutes,
+              choices: rebalanced.choices.map((c) => ({
+                optionId: c.optionId,
+                label: c.label,
+                impactSummary: c.impactSummary,
+                isRecommended: c.isRecommended,
+              })),
+              summary: rebalanced.summary,
+            },
+          };
+          continue;
+        }
+
+        // Standard Write tool -> convert & validate strictly; feed errors back into repair loop
         const tcStart = Date.now();
         const converted = toolCallToOperations(tc.name, tc.args, {
           timeZone,
@@ -719,7 +1088,17 @@ export class UniversalAgentService {
         }
 
         orderedLogs[i] = { name: tc.name, durationMs: Date.now() - tcStart, cached: false, ok: true };
-        stagedOps.push(...converted.operations);
+        if (pendingRepairReplace) {
+          for (const op of converted.operations) {
+            if (SCHEDULE_REPAIRABLE_OP_KINDS.has(op.kind)) {
+              turnScheduleReplacers.push(op);
+            } else {
+              turnNonScheduleOps.push(op);
+            }
+          }
+        } else {
+          stagedOps.push(...converted.operations);
+        }
         orderedResults[i] = {
           id: tc.id,
           name: tc.name,
@@ -731,6 +1110,18 @@ export class UniversalAgentService {
         };
       }
 
+      if (pendingRepairReplace) {
+        if (turnScheduleReplacers.length > 0) {
+          const preserved = stagedOps.filter((op) => !SCHEDULE_REPAIRABLE_OP_KINDS.has(op.kind));
+          stagedOps.length = 0;
+          stagedOps.push(...preserved, ...turnScheduleReplacers, ...turnNonScheduleOps);
+          preflightEval = null;
+        } else if (turnNonScheduleOps.length > 0) {
+          stagedOps.push(...turnNonScheduleOps);
+        }
+        pendingRepairReplace = false;
+      }
+
       if (readTasks.length > 0) {
         await Promise.all(readTasks);
       }
@@ -740,6 +1131,16 @@ export class UniversalAgentService {
       );
       for (const log of orderedLogs) {
         if (log) toolCallsLog.push(log);
+      }
+
+      // Penultimate turn wrap-up hint
+      if (turn === maxTurnsForCurrentRoute - 2 && toolResults.length > 0 && !stopLoopForAsk && !hitUnrecoverableRepair) {
+        const lastRes = toolResults[toolResults.length - 1];
+        lastRes.response = {
+          ...lastRes.response,
+          wrapUpHint:
+            "FINAL_TURN_NEXT: Next step is your final turn. Commit remaining valid operations or deliver a concise final summary without extra lookups.",
+        };
       }
 
       conversation.push({ role: "tool", results: toolResults });
@@ -758,7 +1159,7 @@ export class UniversalAgentService {
         }, "REPAIR_EXHAUSTED");
       }
 
-      if (hasWriteErrorInTurn && activeRoute !== "PLANNER") {
+      if (hasWriteErrorInTurn && activeRoute !== "PLANNER" && activeRoute !== "EMOTIONAL_SUPPORT") {
         await escalateToPlanner();
       }
 
@@ -771,6 +1172,10 @@ export class UniversalAgentService {
         !hasReadToolInTurn && !hasWriteErrorInTurn && stagedOps.length > 0;
       if (activeRoute === "FAST_ACTION" && !escalated && hadOnlyValidWrites) {
         const { reality: loadedReality, capacity: loadedCap } = await ensureWorkspaceLoaded();
+        const evalAssumptions = [
+          ...loopAssumptions,
+          ...(ambiguousMeta.isAmbiguousShort ? ambiguousMeta.defaultAssumptions : []),
+        ];
         const evalResult = await evaluateOperationBatch(this.container, user, stagedOps, {
           today,
           timeZone,
@@ -781,6 +1186,9 @@ export class UniversalAgentService {
           goals: loadedReality.goals,
           projects: loadedReality.projects,
           milestones: loadedReality.milestones,
+          hardConstraints: toHardConstraintsInput(turnConstraints),
+          assumptions: evalAssumptions,
+          isAmbiguousShort: ambiguousMeta.isAmbiguousShort,
         });
 
         if (!evalResult.valid) {
@@ -788,10 +1196,20 @@ export class UniversalAgentService {
           break;
         }
 
+        const isCleanAmbiguousPreview =
+          ambiguousMeta.isAmbiguousShort &&
+          evalResult.requiresConfirmation &&
+          !evalResult.hasConflicts &&
+          !evalResult.hasOverload &&
+          evalResult.hardConstraintViolations.length === 0 &&
+          evalResult.deadlineViolations.length === 0 &&
+          evalResult.warnings.length === 0;
+
         if (
-          !evalResult.requiresConfirmation &&
-          evalResult.riskLevel === "LOW" &&
-          evalResult.warnings.length === 0
+          isCleanAmbiguousPreview ||
+          (!evalResult.requiresConfirmation &&
+            evalResult.riskLevel === "LOW" &&
+            evalResult.warnings.length === 0)
         ) {
           preflightEval = { opCount: stagedOps.length, result: evalResult };
           if (llmTurn.text?.trim()) {
@@ -802,12 +1220,33 @@ export class UniversalAgentService {
 
         // Needs confirmation / overload / conflict -> auto-escalate to PLANNER in the same turn
         await escalateToPlanner();
+        selfRepairUsed = true;
         if (toolResults.length > 0) {
+          const suggestedSlots =
+            evalResult.hasRepairableConflicts
+              ? findConflictFreeSlots(loadedReality.actions, loadedReality.schedules, {
+                  startDate: today,
+                  endDate: addDaysISO(today, 6),
+                  durationMinutes: 60,
+                  settings: {
+                    dailyCapacityMinutes: loadedCap.dailyCapacityMinutes,
+                    workStartHour: loadedCap.workStartHour,
+                    workEndHour: loadedCap.workEndHour,
+                    maxContinuousMinutes: loadedCap.maxContinuousMinutes,
+                    bufferMinutes: loadedCap.bufferMinutes,
+                    busyWindows: loadedCap.busyWindows,
+                    timeZone,
+                  },
+                  maxResults: 5,
+                }).map((s) => `${s.date} ${s.startLocal}-${s.endLocal}`)
+              : undefined;
+
           toolResults[toolResults.length - 1].response = {
             ...toolResults[toolResults.length - 1].response,
             requiresConfirmation: true,
             warnings: evalResult.warnings,
             reasons: evalResult.reasons,
+            ...(suggestedSlots && suggestedSlots.length > 0 ? { suggestedFreeSlots: suggestedSlots } : {}),
           };
         }
       }
@@ -821,6 +1260,17 @@ export class UniversalAgentService {
         summaryOnlyNextTurn = true;
       }
     }
+
+    const effectiveAssumptions = Array.from(
+      new Set([
+        ...loopAssumptions,
+        ...(ambiguousMeta.isAmbiguousShort && stagedOps.some((o) => o.kind !== "SAVE_THINKING_RECORD" && o.kind !== "RECORD_CAPACITY_FEEDBACK")
+          ? ambiguousMeta.defaultAssumptions
+          : []),
+      ]),
+    );
+    const shouldExposeConstraints =
+      (userText.length > 100 || constraintsDeclaredByTool) && hasMeaningfulConstraints(turnConstraints);
 
     // Case A: ask_user triggered
     if (askQuestionsPayload) {
@@ -837,6 +1287,7 @@ export class UniversalAgentService {
           originalPrompt: input.originalPrompt || input.message,
           intent: input.intentHint ?? "GOAL_PLAN",
         },
+        ...(shouldExposeConstraints ? { extractedConstraints: turnConstraints } : {}),
         capacitySummary: buildCapacitySummary(),
       };
       this.agentRepo.appendMessage(session.id, "assistant", reply, res);
@@ -859,6 +1310,9 @@ export class UniversalAgentService {
               goals: loadedReality.goals,
               projects: loadedReality.projects,
               milestones: loadedReality.milestones,
+              hardConstraints: toHardConstraintsInput(turnConstraints),
+              assumptions: effectiveAssumptions,
+              isAmbiguousShort: ambiguousMeta.isAmbiguousShort,
             });
 
       if (!evalResult.valid) {
@@ -873,29 +1327,42 @@ export class UniversalAgentService {
           sessionId: session.id,
           reply: errReply,
           warnings: evalResult.validationErrors,
+          ...(shouldExposeConstraints ? { extractedConstraints: turnConstraints } : {}),
         }, "VALIDATION_ERROR");
       }
 
       const treeOp = stagedOps.find((o): o is Extract<AgentOperation, { kind: "CREATE_GOAL_TREE" }> => o.kind === "CREATE_GOAL_TREE");
-      const planBlueprint = treeOp
+      const effectiveTreeOp = evalResult.primaryOperations.find(
+        (o): o is Extract<AgentOperation, { kind: "CREATE_GOAL_TREE" }> => o.kind === "CREATE_GOAL_TREE",
+      ) ?? treeOp;
+
+      const planBlueprint = effectiveTreeOp
         ? {
-            title: treeOp.meta?.title ?? treeOp.goal.title,
-            rationale: treeOp.meta?.rationale,
-            expectedOutcome: treeOp.meta?.expectedOutcome,
-            estimatedResources: treeOp.meta?.estimatedResources,
-            estimatedCosts: treeOp.meta?.estimatedCosts,
-            risks: treeOp.meta?.risks,
-            assumptions: [...(treeOp.meta?.assumptions ?? []), ...loopAssumptions],
-            milestones: treeOp.milestones,
-            measurements: treeOp.measurements,
-            actions: treeOp.actions,
+            title: effectiveTreeOp.meta?.title ?? effectiveTreeOp.goal.title,
+            rationale: effectiveTreeOp.meta?.rationale,
+            expectedOutcome: effectiveTreeOp.meta?.expectedOutcome,
+            estimatedResources: effectiveTreeOp.meta?.estimatedResources,
+            estimatedCosts: effectiveTreeOp.meta?.estimatedCosts,
+            risks: effectiveTreeOp.meta?.risks,
+            assumptions: Array.from(new Set([...(effectiveTreeOp.meta?.assumptions ?? []), ...effectiveAssumptions])),
+            milestones: effectiveTreeOp.milestones,
+            measurements: effectiveTreeOp.measurements,
+            actions: effectiveTreeOp.actions,
           }
         : undefined;
 
-      if (evalResult.requiresConfirmation) {
+      const mergedChoices =
+        evalResult.choices && evalResult.choices.length > 0
+          ? evalResult.choices
+          : plannerProvidedChoices.length >= 2
+            ? plannerProvidedChoices
+            : undefined;
+      const mustConfirm = evalResult.requiresConfirmation || Boolean(mergedChoices && mergedChoices.length >= 2);
+
+      if (mustConfirm) {
         const proposalOptions: AgentProposalOption[] =
-          evalResult.choices && evalResult.choices.length > 0
-            ? evalResult.choices.map((c) => ({
+          mergedChoices && mergedChoices.length > 0
+            ? mergedChoices.map((c) => ({
                 optionId: c.optionId,
                 label: c.label,
                 rationale: c.rationale,
@@ -929,7 +1396,7 @@ export class UniversalAgentService {
           userId: user.userId,
           workspaceId: user.workspaceId,
           kind: treeOp ? "PLAN_PROPOSAL" : "OPERATION_CONFIRMATION",
-          riskLevel: evalResult.riskLevel,
+          riskLevel: evalResult.riskLevel === "LOW" ? "MODERATE" : evalResult.riskLevel,
           title: treeOp?.goal.title ?? evalResult.primaryLabel,
           summary: finalAssistantText || evalResult.reasons.join(" "),
           impact: { preview: evalResult.preview, warnings: evalResult.warnings },
@@ -942,6 +1409,13 @@ export class UniversalAgentService {
             ? `Vui lòng xem trước và xác nhận ${evalResult.preview.length} thay đổi sau:`
             : `Please review and confirm these ${evalResult.preview.length} change(s):`);
 
+        const quickReplies =
+          activeRoute === "EMOTIONAL_SUPPORT"
+            ? buildEmotionalQuickReplies(lang, loadedReality.actions.some((a) => a.status !== "COMPLETED" && a.dueDate === today))
+            : ambiguousMeta.isAmbiguousShort
+              ? buildAmbiguousDraftQuickReplies(lang)
+              : undefined;
+
         const res: AgentChatResponse = {
           status: "NEEDS_CONFIRMATION",
           intent: treeOp ? "GOAL_PLAN" : "SCHEDULE_ADJUST",
@@ -949,10 +1423,12 @@ export class UniversalAgentService {
           reply,
           proposalId: proposal.id,
           preview: evalResult.preview,
-          choices: evalResult.choices,
+          choices: mergedChoices,
           planBlueprint,
           warnings: evalResult.warnings.length ? evalResult.warnings : undefined,
-          assumptions: loopAssumptions.length ? loopAssumptions : undefined,
+          assumptions: effectiveAssumptions.length ? effectiveAssumptions : undefined,
+          ...(quickReplies ? { quickReplies } : {}),
+          ...(shouldExposeConstraints ? { extractedConstraints: turnConstraints } : {}),
           citations: collectedCitations.length ? collectedCitations : undefined,
           capacitySummary: buildCapacitySummary(),
           confirmation: {
@@ -973,7 +1449,7 @@ export class UniversalAgentService {
       }
 
       // LOW risk -> execute immediately with persisted receipt + 1-click Undo
-      const executed = await executeAgentOperations(this.container, user, stagedOps, lang, {
+      const executed = await executeAgentOperations(this.container, user, evalResult.primaryOperations, lang, {
         timeZone,
         sessionId: session.id,
         agentRepo: this.agentRepo,
@@ -984,7 +1460,7 @@ export class UniversalAgentService {
         this.agentRepo.updateSessionMeta(user.userId, user.workspaceId, session.id, { workingMemory: nextWm });
       }
 
-      const memoryUpdates = stagedOps
+      const memoryUpdates = evalResult.primaryOperations
         .filter((o): o is Extract<AgentOperation, { kind: "SAVE_THINKING_RECORD" }> => o.kind === "SAVE_THINKING_RECORD")
         .map((m) => ({
           kind: m.recordKind,
@@ -1038,7 +1514,16 @@ export class UniversalAgentService {
         warnings: hasFailures
           ? executed.items.filter((i) => !i.success && i.error).map((i) => `${i.label}: ${i.error}`)
           : undefined,
-        assumptions: loopAssumptions.length ? loopAssumptions : undefined,
+        assumptions: effectiveAssumptions.length ? effectiveAssumptions : undefined,
+        ...(activeRoute === "EMOTIONAL_SUPPORT"
+          ? {
+              quickReplies: buildEmotionalQuickReplies(
+                lang,
+                loadedReality.actions.some((a) => a.status !== "COMPLETED" && a.dueDate === today),
+              ),
+            }
+          : {}),
+        ...(shouldExposeConstraints ? { extractedConstraints: turnConstraints } : {}),
         citations: collectedCitations.length ? collectedCitations : undefined,
         memoryUpdates: memoryUpdates.length ? memoryUpdates : undefined,
         capacitySummary: buildCapacitySummary(),
@@ -1053,12 +1538,21 @@ export class UniversalAgentService {
       (vi
         ? "Tôi đã xem xét ngữ cảnh hiện tại. Bạn muốn tôi phân tích thêm phương án hay chuyển thành hành động cụ thể không?"
         : "I've reviewed your current context. Would you like me to compare options further or turn this into actions?");
+    const emotionalQuickReplies =
+      activeRoute === "EMOTIONAL_SUPPORT"
+        ? buildEmotionalQuickReplies(
+            lang,
+            Boolean(wsState.reality?.actions.some((a) => a.status !== "COMPLETED" && a.dueDate === today)),
+          )
+        : undefined;
     const res: AgentChatResponse = {
       status: "INFO",
       intent: "UNIVERSAL",
       sessionId: session.id,
       reply,
-      assumptions: loopAssumptions.length ? loopAssumptions : undefined,
+      assumptions: effectiveAssumptions.length ? effectiveAssumptions : undefined,
+      ...(emotionalQuickReplies ? { quickReplies: emotionalQuickReplies } : {}),
+      ...(shouldExposeConstraints ? { extractedConstraints: turnConstraints } : {}),
       citations: collectedCitations.length ? collectedCitations : undefined,
       capacitySummary: buildCapacitySummary(),
     };
@@ -1080,6 +1574,8 @@ export class UniversalAgentService {
       goalMap: Map<string, Goal>;
       projectMap: Map<string, Project>;
       milestoneMap: Map<string, Milestone>;
+      scheduleMap: Map<string, ScheduleEntry>;
+      hardConstraints: HardConstraintsInput;
       llmClient: LLMJsonClient;
       onCitations: (citations: GroundedCitation[]) => void;
       onAssumption: (msg: string) => void;
@@ -1341,6 +1837,131 @@ export class UniversalAgentService {
         },
       });
       return { slots };
+    }
+
+    if (name === "simulate_changes") {
+      const rawOps = Array.isArray(rawArgs.operations) ? rawArgs.operations : [];
+      if (rawOps.length === 0) {
+        return { error: "simulate_changes requires a non-empty operations array." };
+      }
+
+      const simOps: AgentOperation[] = [];
+      const convErrors: string[] = [];
+      for (const entry of rawOps) {
+        if (!isRecord(entry)) {
+          convErrors.push("Each entry in simulate_changes.operations must be an object.");
+          continue;
+        }
+        const toolName =
+          typeof entry.tool === "string"
+            ? entry.tool
+            : typeof entry.name === "string"
+              ? entry.name
+              : "";
+        const toolArgs = isRecord(entry.args) ? entry.args : {};
+        if (!toolName) {
+          convErrors.push("Each simulate_changes item requires tool name.");
+          continue;
+        }
+        const converted = toolCallToOperations(toolName, toolArgs, {
+          timeZone: ctx.timeZone,
+          today: ctx.today,
+          schedulesById: ctx.scheduleMap,
+          actionsById: ctx.actionMap,
+        });
+        if (!converted.valid) {
+          convErrors.push(...converted.errors);
+        } else {
+          simOps.push(...converted.operations);
+        }
+      }
+
+      if (convErrors.length > 0) {
+        return { valid: false, errors: convErrors };
+      }
+
+      const parsedExtra = isRecord(rawArgs.hardConstraints)
+        ? parseDeclareConstraintsArgs(rawArgs.hardConstraints)
+        : undefined;
+      const mergedHc = mergeHardConstraints(
+        ctx.hardConstraints,
+        parsedExtra
+          ? {
+              hardDeadlines: parsedExtra.hardDeadlines,
+              fixedBusySlots: parsedExtra.fixedBusySlots,
+              maxDailyMinutes: parsedExtra.maxDailyMinutes,
+              maxContinuousMinutes: parsedExtra.maxContinuousMinutes,
+              noWorkAfterMinute: parsedExtra.noWorkAfterMinute,
+              noWorkBeforeMinute: parsedExtra.noWorkBeforeMinute,
+            }
+          : undefined,
+      );
+
+      const evalRes = evaluatePlannedOperations(simOps, {
+        today: ctx.today,
+        timeZone: ctx.timeZone,
+        lang: ctx.lang,
+        capacity: ctx.capacity,
+        actions: ctx.reality.actions,
+        schedules: ctx.reality.schedules,
+        goals: ctx.reality.goals,
+        projects: ctx.reality.projects,
+        milestones: ctx.reality.milestones,
+        hardConstraints: mergedHc,
+      });
+
+      const suggestedFreeSlots = evalRes.hasRepairableConflicts
+        ? findConflictFreeSlots(ctx.reality.actions, ctx.reality.schedules, {
+            startDate: ctx.today,
+            endDate: addDaysISO(ctx.today, 6),
+            durationMinutes: Math.min(60, mergedHc.maxContinuousMinutes ?? 60),
+            settings: {
+              dailyCapacityMinutes: Math.min(
+                ctx.capacity.dailyCapacityMinutes,
+                mergedHc.maxDailyMinutes ?? ctx.capacity.dailyCapacityMinutes,
+              ),
+              workStartHour:
+                mergedHc.noWorkBeforeMinute !== undefined
+                  ? Math.max(ctx.capacity.workStartHour, Math.ceil(mergedHc.noWorkBeforeMinute / 60))
+                  : ctx.capacity.workStartHour,
+              workEndHour:
+                mergedHc.noWorkAfterMinute !== undefined
+                  ? Math.min(ctx.capacity.workEndHour, Math.floor(mergedHc.noWorkAfterMinute / 60))
+                  : ctx.capacity.workEndHour,
+              maxContinuousMinutes: Math.min(
+                ctx.capacity.maxContinuousMinutes,
+                mergedHc.maxContinuousMinutes ?? ctx.capacity.maxContinuousMinutes,
+              ),
+              bufferMinutes: ctx.capacity.bufferMinutes,
+              busyWindows: ctx.capacity.busyWindows,
+              timeZone: ctx.timeZone,
+            },
+            maxResults: 5,
+          }).map((s) => ({ date: s.date, startLocal: s.startLocal, endLocal: s.endLocal, startAt: s.startAt }))
+        : [];
+
+      return {
+        valid: evalRes.valid,
+        validationErrors: evalRes.validationErrors,
+        riskLevel: evalRes.riskLevel,
+        requiresConfirmation: evalRes.requiresConfirmation,
+        hasConflicts: evalRes.hasConflicts,
+        hasOverload: evalRes.hasOverload,
+        overloadDeficitMinutes: evalRes.overloadDeficitMinutes,
+        conflicts: evalRes.conflicts,
+        overloadedDays: evalRes.overloadedDays,
+        deadlineViolations: evalRes.deadlineViolations,
+        hardConstraintViolations: evalRes.hardConstraintViolations,
+        warnings: evalRes.warnings,
+        reasons: evalRes.reasons,
+        suggestedFreeSlots,
+        choicesSummary: (evalRes.choices ?? []).map((c) => ({
+          optionId: c.optionId,
+          label: c.label,
+          impactSummary: c.impactSummary,
+          isRecommended: c.isRecommended,
+        })),
+      };
     }
 
     return { error: `Unknown read tool: ${name}` };

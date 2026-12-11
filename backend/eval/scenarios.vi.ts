@@ -445,8 +445,7 @@ export const VI_EVAL_SCENARIOS: EvalScenario[] = [
     timezone: DEFAULT_TZ,
     seed: { actions: [{ key: "a1", title: "Viết đề xuất sản phẩm", priority: "HIGH", estimatedDurationMinutes: 60 }] },
     message: "lên lịch giúp tôi",
-    // Tightened to forbid EXECUTED in Phase 2 when ambiguous-short confirmation gate lands
-    expected: { allowedStatuses: ["NEEDS_CONFIRMATION", "ASK_QUESTIONS", "EXECUTED"], maxQuestions: 2 },
+    expected: { allowedStatuses: ["NEEDS_CONFIRMATION", "ASK_QUESTIONS"], maxQuestions: 2, requirePreview: true },
     offlineSteps: ({ seeded, today }) => [
       { toolCalls: [{ name: "find_free_slots", args: { startDate: today, endDate: "2026-12-13", durationMinutes: 60 } }] },
       {
@@ -468,8 +467,7 @@ export const VI_EVAL_SCENARIOS: EvalScenario[] = [
     timezone: DEFAULT_TZ,
     seed: { actions: [{ key: "a1", title: "Soạn hợp đồng", priority: "LOW", dueDate: "2026-12-10", estimatedDurationMinutes: 45 }] },
     message: "sắp xếp lại tuần này",
-    // Tightened to forbid EXECUTED in Phase 2 when ambiguous-short confirmation gate lands
-    expected: { allowedStatuses: ["NEEDS_CONFIRMATION", "INFO", "EXECUTED"] },
+    expected: { allowedStatuses: ["NEEDS_CONFIRMATION", "INFO"] },
     offlineSteps: ({ seeded, today }) => [
       { toolCalls: [{ name: "analyze_workload", args: { startDate: today, horizonDays: 7 } }] },
       { toolCalls: [{ name: "shift_due_date", args: { actionId: seeded.actions.a1.id, toDate: "2026-12-13" } }] },

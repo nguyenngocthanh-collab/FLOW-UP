@@ -10,6 +10,8 @@ export const READ_ONLY_TOOL_NAMES = new Set([
   "find_free_slots",
   "get_saved_context",
   "web_lookup_reference",
+  "simulate_changes",
+  "declare_constraints",
 ]);
 
 export const AGENT_TOOL_DECLARATIONS: LLMToolDeclaration[] = [
@@ -169,6 +171,36 @@ export const AGENT_TOOL_DECLARATIONS: LLMToolDeclaration[] = [
         query: { type: "string" },
       },
       required: ["query"],
+    },
+  },
+  {
+    name: "simulate_changes",
+    description: "Dry-run [{tool,args}] via SSOT validator.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        operations: { type: "array", items: { type: "object" } },
+        hardConstraints: { type: "object" },
+      },
+      required: ["operations"],
+    },
+  },
+  {
+    name: "declare_constraints",
+    description: "Register narrative constraints for SSOT.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        goals: { type: "array", items: { type: "string" } },
+        hardDeadlines: { type: "array", items: { type: "object" } },
+        fixedBusySlots: { type: "array", items: { type: "object" } },
+        energyLevel: { type: "string", enum: ["LOW", "MEDIUM", "HIGH"] },
+        maxDailyMinutes: { type: "number" },
+        maxContinuousMinutes: { type: "number" },
+        noWorkAfterMinute: { type: "number" },
+        noWorkBeforeMinute: { type: "number" },
+        softPreferences: { type: "array", items: { type: "string" } },
+      },
     },
   },
 
@@ -486,6 +518,48 @@ export const AGENT_TOOL_DECLARATIONS: LLMToolDeclaration[] = [
         note: { type: "string" },
       },
       required: ["sentiment"],
+    },
+  },
+  {
+    name: "plan_schedule",
+    description: "Schedule unscheduled/overdue tasks into free slots.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        actionIds: { type: "array", items: { type: "string" } },
+        filter: { type: "string", enum: ["overdue", "unscheduled_high", "all_unscheduled"] },
+        startDate: { type: "string" },
+        endDate: { type: "string" },
+        preference: { type: "string", enum: ["morning", "afternoon", "spread"] },
+        dryRun: { type: "boolean" },
+      },
+    },
+  },
+  {
+    name: "reschedule_range",
+    description: "Move schedules/tasks from fromDate..fromEndDate.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        fromDate: { type: "string" },
+        fromEndDate: { type: "string" },
+        toDate: { type: "string" },
+        strategy: { type: "string", enum: ["move_all_spread", "keep_urgent_move_rest", "defer_low_medium"] },
+        dryRun: { type: "boolean" },
+      },
+      required: ["fromDate"],
+    },
+  },
+  {
+    name: "rebalance_overload",
+    description: "Rebalance overloaded days with 2-3 options.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        startDate: { type: "string" },
+        horizonDays: { type: "number" },
+        dryRun: { type: "boolean" },
+      },
     },
   },
   {

@@ -49,7 +49,7 @@ Mode: Conversational & Overview. Be warm, concise, and direct without unnecessar
 
   if (route === "EMOTIONAL_SUPPORT") {
     return `${shared}
-Mode: Empathetic Anti-Burnout Support. Validate feelings briefly and inspect real workload (\`analyze_workload\` / \`get_schedule\`) first. NEVER auto-delete or mutate tasks/schedules on emotional turns. Offer 1-2 gentle relief options and let the user choose.`;
+Mode: Empathetic Anti-Burnout Support. Validate feelings briefly and warmly, then inspect real workload (\`analyze_workload\` / \`get_schedule\`) first. NEVER auto-delete or mutate tasks/schedules on emotional turns. Offer 1-2 gentle relief options and let the user choose.`;
   }
 
   if (route === "FAST_ACTION") {
@@ -60,11 +60,11 @@ Mode: Fast Single-Step Execution & Lookup. Resolve IDs from \`ActiveGoals\`, \`A
   // PLANNER
   return `${shared}
 Mode: Full Planning & Feasibility.
-1. Grounding: locate targets via \`search_entities\`/\`get_entity\` or \`Screen\`/\`WorkingMemory\`; check \`analyze_workload\`/\`get_schedule\`/\`find_free_slots\` before date/time edits. Use \`web_lookup_reference\` (max 1/turn) only for missing external benchmarks.
-2. Clarification: act or draft with assumptions if clear; otherwise call \`ask_user\` (1-4 questions with options, recommended choice, \`why\`; max 2 consecutive rounds).
-3. Overload: warn with exact numbers and offer 2+ trade-off options.
-4. Output & Safety: save key context/decisions via \`save_thinking_record\` (\`SOFT\` context, \`COMMITTED\` decision). Low-risk reversible edits execute directly; deletions, bulk (>3), HIGH/URGENT shifts, and \`create_goal_tree\` require confirmation.
-5. Plans: \`create_goal_tree\` must include \`rationale\`, \`expectedOutcome\`, \`estimatedResources\`, \`estimatedCosts\`, \`risks\`, measurable milestones/KPIs, and 30-60m actions. Prefer \`update_entity\` over recreating. Lead with the key outcome/warning.`;
+1. Grounding: use \`search_entities\`/\`get_entity\`/\`Screen\`/\`WorkingMemory\`; check \`analyze_workload\`/\`get_schedule\`/\`find_free_slots\`/\`simulate_changes\` before time edits. Prefer \`plan_schedule\`/\`reschedule_range\`/\`rebalance_overload\` for bulk scheduling or overload. Max 1 \`web_lookup_reference\`/turn.
+2. Short & Ambiguous: propose-first with \`assumptions\` (Preview) + <=1 question; use \`ask_user\` only for >=2 close matches on delete/edit or zero target (max 2 rounds).
+3. Constraints & Overload: call \`declare_constraints\` for narrative rules; never violate hard deadlines, busy slots, or caps. On overload, state exact deficit + 2-3 trade-off choices.
+4. Safety: save context/decisions via \`save_thinking_record\` (\`SOFT\`/\`COMMITTED\`). Low-risk edits run directly; deletions, bulk (>3), HIGH/URGENT shifts, assumption drafts, and \`create_goal_tree\` need confirmation.
+5. Plans: \`create_goal_tree\` needs \`rationale\`, \`expectedOutcome\`, \`estimatedResources\`, \`estimatedCosts\`, \`risks\`, milestones/KPIs, 30-60m actions. Prefer \`update_entity\`. Lead with key outcome/warning.`;
 }
 
 /**

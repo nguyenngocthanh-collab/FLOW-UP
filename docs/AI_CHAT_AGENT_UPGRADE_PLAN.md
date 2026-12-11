@@ -48,7 +48,7 @@ Bất kỳ phiên AI chat mới nào được giao triển khai theo tài liệu
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Phase 0** | Core Bug Fixes, Role-Based Model Registry & Eval/Telemetry Baseline | Không | `[x] Done (2026-12-11)` | Độ tin cậy + Đo lường + Chi phí | `pnpm test:all` + `pnpm eval:agent` |
 | **Phase 1** | Context Optimization, Rule-Based Router, Tool Subsetting & Fast-Path | Phase 0 `[x]` | `[x] Done (2026-12-11)` | Hiệu năng (↓≥50% token) + Tốc độ | `pnpm test:all` + `pnpm eval:agent` |
-| **Phase 2** | Controlled Loop, SSOT `simulate_changes`, Deterministic Planners & Hard Inputs | Phase 1 `[x]` | `[ ] Pending` | Độ thông minh (≥90% không xung đột) | `pnpm test:all` + `pnpm eval:agent` (+ live) |
+| **Phase 2** | Controlled Loop, SSOT `simulate_changes`, Deterministic Planners & Hard Inputs | Phase 1 `[x]` | `[x] Done (2026-12-11)` | Độ thông minh (≥90% không xung đột) | `pnpm test:all` + `pnpm eval:agent` (+ live) |
 | **Phase 3** | End-to-End SSE Streaming, Step Status & Dev Debug Trace | Phase 1 `[x]` *(khuyến nghị sau Phase 2)* | `[ ] Pending` | Tốc độ cảm nhận (TTFT < 1.5s) | `pnpm test:all` + streaming tests |
 | **Phase 4** | Structured UX (`@mention`, Partial Approval, Reject-with-Reason, Quick-Replies, Optimistic Sync) | Phase 2 `[x]` & Phase 3 `[x]` | `[ ] Pending` | Độ chính xác (≥95% mention) + UX | `pnpm test:all` + UI tests |
 | **Phase 5** | Rolling Summary, Editable Durable Memory, Duration Calibration & Proactive Assistant | Phase 0–4 `[x]` | `[ ] Pending` | Bền vững dài hạn + Cá nhân hóa | `pnpm test:all` + `pnpm eval:agent` (+ live) |
@@ -583,3 +583,44 @@ Tôi duyệt triển khai **Phase X**. Yêu cầu bắt buộc:
 - **Handoff Notes cho Phase 2:**
   - `UniversalAgentService` hiện giữ `cfg.maxAgentTurns = 8`; Phase 2 sẽ siết cứng `6` (`PLANNER`) / `3` (`FAST_ACTION`), thêm SSOT `simulate_changes`, `deterministic-planners.ts`, `constraint-extractor.ts`, và cổng `requiresConfirmation = true` khi tin ngắn mơ hồ có `assumptions` (cùng lúc siết lại `SA-01`, `SA-02` trong `scenarios.vi.ts`).
   - Có thể chạy `pnpm eval:agent:live` trước/sau Phase 2 để đo thêm TTFT & cachedTokens với Gemini API thật.
+
+### Phase 2 Completed (2026-12-11) — Controlled Loop, SSOT `simulate_changes`, Deterministic Planners & Hard-Input Mastery
+- **Files Created:**
+  - `backend/src/modules/ai-orchestration/constraint-extractor.ts` (`extractConstraintsFromText`, `parseDeclareConstraintsArgs`, `mergeExtractedConstraints`, `toHardConstraintsInput`, `formatConstraintsForPrompt`, `detectAmbiguousShortInput`, `buildEmotionalQuickReplies`, `buildAmbiguousDraftQuickReplies`)
+  - `backend/src/modules/ai-orchestration/deterministic-planners.ts` (`planScheduleDeterministic`, `rescheduleRangeDeterministic`, `rebalanceOverloadDeterministic` tạo lịch/dời khoảng/cân bằng quá tải không xung đột + 2–3 `TradeOffChoice`)
+  - `backend/tests/ai-orchestration/deterministic-planners.test.ts` (5 tests cho `plan_schedule`, `reschedule_range`, `rebalance_overload`, `paceGoalTreeActions`, và SSOT `evaluatePlannedOperations`)
+  - `backend/tests/ai-orchestration/hard-inputs.test.ts` (7 tests cho giới hạn vòng lặp `6`/`3` + `wrapUpHint`, Auto Self-Repair 1 vòng, tin ngắn mơ hồ ép Preview Card, trích xuất ràng buộc tin dài + 0 vi phạm, khóa auto-mutation trên `EMOTIONAL_SUPPORT` + `quickReplies`)
+  - `backend/eval/results/phase2-eval.json` (kết quả offline eval Phase 2)
+- **Files Modified:**
+  - `backend/src/modules/ai-orchestration/agent-operations.ts` (thêm SSOT `evaluatePlannedOperations` dùng chung cho `simulate_changes` & `evaluateOperationBatch`, `paceGoalTreeActions`, kiểm tra `hardConstraints` / `deadlineViolations` / `streakOverload` / `overloadDeficitMinutes`, cổng ép `requiresConfirmation = true` cho draft có `assumptions` hoặc `isAmbiguousShort`)
+  - `backend/src/modules/ai-orchestration/agent-tools.ts` (thêm 5 tools cho `PLANNER`: `simulate_changes`, `declare_constraints`, `plan_schedule`, `reschedule_range`, `rebalance_overload`; giữ nguyên subset cho `CHITCHAT_INFO` / `EMOTIONAL_SUPPORT` / `FAST_ACTION`)
+  - `backend/src/modules/ai-orchestration/agent-system-prompt.ts` (cập nhật `buildStaticSystemPrompt` cho `PLANNER` & `EMOTIONAL_SUPPORT` giữ nguyên tính byte-identical)
+  - `backend/src/modules/ai-orchestration/universal-agent.service.ts` (cứng giới hạn vòng lặp `6` `PLANNER` / `3` `FAST_ACTION` + `wrapUpHint` ở lượt áp chót; 1 vòng Auto Self-Repair tự sửa xung đột với top 5 slot trống trước khi ra Preview Card; xử lý `declare_constraints`, `simulate_changes`, 3 deterministic planners; Single-Turn Preview fast-path cho draft ngắn mơ hồ sạch; khóa cứng mọi mutation trên `EMOTIONAL_SUPPORT` + trả `quickReplies` & `extractedConstraints`)
+  - `backend/eval/scenarios.vi.ts` (siết `SA-01` & `SA-02` cấm `EXECUTED`, bắt buộc qua Preview/Ask/Info như đã ghi trong Handoff Notes Phase 0–1)
+- **Verification Gates:**
+  - `pnpm backend:typecheck`: PASS
+  - `pnpm typecheck`: PASS
+  - `pnpm test:all`: **9/9 frontend passed** (2 files), **257/257 backend unit/integration passed** (49 files passed, 1 live file skipped)
+  - `pnpm eval:agent --output=backend/eval/results/phase2-eval.json` (Tier A Offline): **80/80 (100%)** trong **4,021ms** (`<10s`), `Telemetry: 80/80`
+- **Phase 2 KPI Comparison vs Phase 0 & Phase 1:**
+
+| Metric | Phase 0 Baseline | Phase 1 Result | Phase 2 Result | Target |
+| :--- | :---: | :---: | :---: | :---: |
+| Offline Eval Pass Rate | **100%** (80/80) | **100%** (80/80) | **100%** (80/80) | Không giảm |
+| Avg Input Tokens / Turn | **10,049** | **4,325** (`-56.96%`) | **4,884** (`-51.40%`) | `↓ ≥ 50%` (`≤ 5,024`) |
+| Total Input Tokens (80 kịch bản) | **803,916** | **346,005** | **390,680** | `↓ ≥ 50%` |
+| Avg Output Tokens / Turn | **98** | **92** | **92** | — |
+| Avg Steps / Turn | **2.01** | **1.74** | **1.75** | Ổn định |
+| Offline Eval Latency (`p50` / `p95`) | **3ms / 9ms** (3,912ms) | **3ms / 15ms** (3,723ms) | **4ms / 17ms** (4,021ms) | `< 10s` |
+| Tool Validation Rate | **100%** (`1.0`) | **100%** (`1.0`) | **100%** (`1.0`) | `100%` |
+| Phase 2 Intelligence Gates (`deterministic-planners.test.ts` + `hard-inputs.test.ts` + `eval:agent`) | — | — | **12/12 tests + 80/80 eval PASS** | ≥90% không xung đột; 0 auto-execute khi có giả định; 0 vi phạm hard constraints; 100% báo thiếu giờ + 2–3 choices khi quá tải; 0 mutation trên tin cảm xúc |
+
+- **Per-Category Avg Input Tokens (Phase 2):**
+  - `clear_command`: `2,574` (`20/20`, `6ms`)
+  - `short_ambiguous`: `5,447` (`25/25`, `4ms`)
+  - `long_narrative`: `7,205` (`18/18`, `6ms`)
+  - `overload_conflict_emotional`: `5,053` (`12/12`, `12ms`)
+  - `mention_coref`: `2,538` (`5/5`, `4ms`)
+- **Handoff Notes cho Phase 3:**
+  - `AgentChatResponse` đã mở rộng sẵn `quickReplies?: AgentQuickReply[]` và `extractedConstraints?: ExtractedConstraints` để Phase 3/4 tiêu thụ trực tiếp trên Frontend và SSE `final` payload.
+  - Có thể chạy thêm `pnpm eval:agent:live` nếu muốn đo hiệu năng real LLM (`TTFT`, `cachedTokens`, tỷ lệ không xung đột thực tế với Gemini) trước/trong Phase 3.

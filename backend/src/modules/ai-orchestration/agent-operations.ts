@@ -11,23 +11,33 @@ import type {
   ThinkingKind,
   ThinkingRecordLink,
 } from "../../infrastructure/repositories/sqlite-agent.repository.ts";
+import type { BusyWindow } from "../../infrastructure/repositories/sqlite-agent.repository.ts";
 import type { CalibratedCapacitySnapshot } from "../planning/adaptive-capacity.ts";
 import {
   findConflictFreeSlots,
   simulateScheduleAndWorkload,
+  type DailyLoadMetrics,
   type FreeSlot,
   type HypotheticalScheduleChanges,
+  type ScheduleConflictInfo,
+  type ScheduleSimulationResult,
 } from "../planning/schedule-engine.ts";
 import {
   DEFAULT_TIMEZONE,
   addDaysISO,
+  diffDaysISO,
   formatDateInTimezone,
   localDateTimeToISO,
   minuteOfDayInTimezone,
   normalizeTimezone,
   timeStringInTimezone,
+  weekdayOfDate,
 } from "../planning/timezone-utils.ts";
-import { isRecord, nonEmptyStr, optDateStr, optNumber, optPriority, optStr, strArray } from "./agent-schema.ts";
+import { isRecord, nonEmptyStr, optDateStr, optNumber, optPriority, optStr, scoreTitleMatch, strArray } from "./agent-schema.ts";
+import type {
+  HardConstraintsInput,
+  HardConstraintViolation,
+} from "./constraint-extractor.ts";
 
 export type AgentEntityType = "goal" | "project" | "milestone" | "action" | "measurement";
 
@@ -232,6 +242,35 @@ export interface BatchEvaluationResult {
   lighterLabel?: string;
   lighterOperations?: AgentOperation[];
   choices?: TradeOffChoice[];
+}
+
+export interface EvaluatePlannedOperationsContext {
+  today: string;
+  timeZone: string;
+  lang: "vi" | "en";
+  capacity: CalibratedCapacitySnapshot;
+  actions: Action[];
+  schedules: ScheduleEntry[];
+  goals: Goal[];
+  projects: Project[];
+  milestones: Milestone[];
+  hardConstraints?: HardConstraintsInput;
+  assumptions?: string[];
+  isAmbiguousShort?: boolean;
+  horizonDays?: number;
+}
+
+export interface PlannedOperationsEvaluation extends BatchEvaluationResult {
+  simulation?: ScheduleSimulationResult;
+  conflicts: ScheduleConflictInfo[];
+  overloadedDays: DailyLoadMetrics[];
+  streakOverloadDays: DailyLoadMetrics[];
+  deadlineViolations: string[];
+  hardConstraintViolations: HardConstraintViolation[];
+  overloadDeficitMinutes: number;
+  hasOverload: boolean;
+  hasConflicts: boolean;
+  hasRepairableConflicts: boolean;
 }
 
 function emptyUndo(): UndoRecord {
@@ -673,45 +712,226 @@ export function toolCallToOperations(
   return { valid: false, errors: [`Unknown write tool "${toolName}".`] };
 }
 
+function mergeEffectiveBusyWindows(
+  capacityBusyWindows: BusyWindow[] | undefined,
+  hardConstraints?: HardConstraintsInput,
+): BusyWindow[] {
+  const merged: BusyWindow[] = [...(capacityBusyWindows ?? [])];
+  for (const slot of hardConstraints?.fixedBusySlots ?? []) {
+    if (!slot.date && slot.daysOfWeek && slot.daysOfWeek.length > 0) {
+      merged.push({
+        daysOfWeek: slot.daysOfWeek,
+        startMinute: slot.startMinute,
+        endMinute: slot.endMinute,
+        label: slot.label,
+      });
+    }
+  }
+  return merged;
+}
+
+function isBlockBlockedByHardConstraints(
+  date: string,
+  startMin: number,
+  endMin: number,
+  hardConstraints?: HardConstraintsInput,
+): { blocked: boolean; reason?: string } {
+  if (!hardConstraints) return { blocked: false };
+  const dow = weekdayOfDate(date);
+  for (const slot of hardConstraints.fixedBusySlots ?? []) {
+    const matchesDay = slot.date ? slot.date === date : Boolean(slot.daysOfWeek?.includes(dow));
+    if (!matchesDay) continue;
+    if (slot.startMinute < endMin && slot.endMinute > startMin) {
+      return { blocked: true, reason: slot.label };
+    }
+  }
+  if (hardConstraints.noWorkAfterMinute !== undefined && endMin > hardConstraints.noWorkAfterMinute) {
+    return { blocked: true, reason: "noWorkAfterMinute" };
+  }
+  if (hardConstraints.noWorkBeforeMinute !== undefined && startMin < hardConstraints.noWorkBeforeMinute) {
+    return { blocked: true, reason: "noWorkBeforeMinute" };
+  }
+  return { blocked: false };
+}
+
+function formatShortageViEn(minutes: number, vi: boolean): string {
+  const rounded = Math.max(1, Math.round(minutes));
+  const h = Math.floor(rounded / 60);
+  const m = rounded % 60;
+  if (vi) {
+    if (h > 0 && m > 0) return `${h}h${m}p`;
+    if (h > 0) return `${h}h`;
+    return `${m}p`;
+  }
+  if (h > 0 && m > 0) return `${h}h ${m}m`;
+  if (h > 0) return `${h}h`;
+  return `${m}m`;
+}
+
 /**
- * Deterministic server-side safety evaluation:
- * 1. Verifies every referenced entity belongs to the user's current workspace.
- * 2. Runs ScheduleEngine dry-run simulation on date/time/schedule mutations.
- * 3. Classifies risk level (LOW vs MODERATE/HIGH) and produces concrete preview + trade-off options.
+ * Deterministically paces starter actions of a CREATE_GOAL_TREE across capacity-safe days
+ * without mutating the caller's operation object.
  */
-export async function evaluateOperationBatch(
-  container: ApplicationContainer,
-  user: AuthenticatedUserContext,
-  operations: AgentOperation[],
-  options: {
+export function paceGoalTreeActions(
+  op: Extract<AgentOperation, { kind: "CREATE_GOAL_TREE" }>,
+  ctx: {
     today: string;
     timeZone: string;
-    lang: "vi" | "en";
     capacity: CalibratedCapacitySnapshot;
     actions: Action[];
     schedules: ScheduleEntry[];
-    goals: Goal[];
-    projects: Project[];
-    milestones: Milestone[];
+    hardConstraints?: HardConstraintsInput;
   },
-): Promise<BatchEvaluationResult> {
-  const vi = options.lang === "vi";
-  const tz = normalizeTimezone(options.timeZone);
+  options: { onlyUnsetDueDates?: boolean; respectTargetDate?: boolean } = {},
+): Extract<AgentOperation, { kind: "CREATE_GOAL_TREE" }> {
+  const rawActions = op.actions ?? [];
+  if (rawActions.length === 0) return op;
+
+  const onlyUnset = options.onlyUnsetDueDates ?? true;
+  const respectTarget = options.respectTargetDate ?? true;
+  if (onlyUnset && rawActions.every((a) => Boolean(a.dueDate))) {
+    return op;
+  }
+
+  const effectiveBusy = mergeEffectiveBusyWindows(ctx.capacity.busyWindows, ctx.hardConstraints);
+  const horizonSpan = op.goal.targetDate
+    ? Math.max(14, Math.min(28, diffDaysISO(ctx.today, op.goal.targetDate) + 1))
+    : 21;
+
+  const sim = simulateScheduleAndWorkload(
+    ctx.actions,
+    ctx.schedules,
+    {
+      dailyCapacityMinutes: ctx.capacity.dailyCapacityMinutes,
+      workStartHour: ctx.capacity.workStartHour,
+      workEndHour: ctx.capacity.workEndHour,
+      maxContinuousMinutes: ctx.capacity.maxContinuousMinutes,
+      bufferMinutes: ctx.capacity.bufferMinutes,
+      busyWindows: effectiveBusy,
+      horizonDays: horizonSpan,
+      timeZone: ctx.timeZone,
+    },
+    ctx.today,
+  );
+
+  const capLimit = Math.min(
+    Math.round(ctx.capacity.dailyCapacityMinutes * 0.85),
+    ctx.hardConstraints?.maxDailyMinutes ?? ctx.capacity.dailyCapacityMinutes,
+  );
+  const maxCont = ctx.hardConstraints?.maxContinuousMinutes;
+  const dailyLoad = new Map<string, number>();
+  for (const d of sim.dailyLoads) {
+    dailyLoad.set(d.date, d.totalLoadMinutes);
+  }
+
+  const targetCapDate =
+    respectTarget && op.goal.targetDate && op.goal.targetDate >= ctx.today
+      ? op.goal.targetDate
+      : null;
+
+  const candidateDays = sim.dailyLoads
+    .map((d) => d.date)
+    .filter((d) => d >= addDaysISO(ctx.today, 1) || sim.dailyLoads.length <= 1)
+    .filter((d) => !targetCapDate || d <= targetCapDate);
+  if (candidateDays.length === 0) {
+    candidateDays.push(ctx.today);
+  }
+
+  // Reserve existing due dates first
+  for (const act of rawActions) {
+    if (act.dueDate && dailyLoad.has(act.dueDate)) {
+      dailyLoad.set(act.dueDate, (dailyLoad.get(act.dueDate) ?? 0) + (act.estimatedDurationMinutes ?? 45));
+    }
+  }
+
+  let dayCursor = 0;
+  const pacedActions = rawActions.map((act) => {
+    const dur = !onlyUnset && maxCont
+      ? Math.min(maxCont, act.estimatedDurationMinutes ?? 45)
+      : (act.estimatedDurationMinutes ?? 45);
+
+    if (onlyUnset && act.dueDate) {
+      return { ...act, estimatedDurationMinutes: dur };
+    }
+
+    let chosenDate: string | null = null;
+    for (let step = 0; step < candidateDays.length; step++) {
+      const idx = (dayCursor + step) % candidateDays.length;
+      const day = candidateDays[idx];
+      const used = dailyLoad.get(day) ?? 0;
+      if (used + dur <= capLimit) {
+        chosenDate = day;
+        dailyLoad.set(day, used + dur);
+        dayCursor = (idx + 1) % candidateDays.length;
+        break;
+      }
+    }
+
+    if (!chosenDate) {
+      // Pick lightest candidate day
+      chosenDate = [...candidateDays].sort((a, b) => (dailyLoad.get(a) ?? 0) - (dailyLoad.get(b) ?? 0))[0] ?? ctx.today;
+      dailyLoad.set(chosenDate, (dailyLoad.get(chosenDate) ?? 0) + dur);
+    }
+
+    return {
+      ...act,
+      dueDate: chosenDate,
+      estimatedDurationMinutes: dur,
+    };
+  });
+
+  return {
+    ...op,
+    actions: pacedActions,
+  };
+}
+
+/**
+ * SSOT evaluation core shared by both read-only `simulate_changes` and pre-write `evaluateOperationBatch`.
+ * Checks workspace ownership, schedule collisions, intra-batch overlaps, busyWindows, daily/streak overload,
+ * deadline violations, and extracted/declared hardConstraints.
+ */
+export function evaluatePlannedOperations(
+  operations: AgentOperation[],
+  evalCtx: EvaluatePlannedOperationsContext,
+): PlannedOperationsEvaluation {
+  const vi = evalCtx.lang === "vi";
+  const tz = normalizeTimezone(evalCtx.timeZone);
   const validationErrors: string[] = [];
   const reasons: string[] = [];
   const warnings: string[] = [];
   const preview: AgentPreviewItem[] = [];
+  const deadlineViolations: string[] = [];
+  const hardConstraintViolations: HardConstraintViolation[] = [];
 
-  const goalMap = new Map(options.goals.map((g) => [g.id, g]));
-  const projectMap = new Map(options.projects.map((p) => [p.id, p]));
-  const milestoneMap = new Map(options.milestones.map((m) => [m.id, m]));
-  const actionMap = new Map(options.actions.map((a) => [a.id, a]));
-  const scheduleMap = new Map(options.schedules.map((s) => [s.id, s]));
+  const goalMap = new Map(evalCtx.goals.map((g) => [g.id, g]));
+  const projectMap = new Map(evalCtx.projects.map((p) => [p.id, p]));
+  const milestoneMap = new Map(evalCtx.milestones.map((m) => [m.id, m]));
+  const actionMap = new Map(evalCtx.actions.map((a) => [a.id, a]));
+  const scheduleMap = new Map(evalCtx.schedules.map((s) => [s.id, s]));
+
+  // Pace unset starter action dates in CREATE_GOAL_TREE without mutating input array
+  const effectiveOps: AgentOperation[] = operations.map((op) => {
+    if (op.kind !== "CREATE_GOAL_TREE") return op;
+    return paceGoalTreeActions(
+      op,
+      {
+        today: evalCtx.today,
+        timeZone: tz,
+        capacity: evalCtx.capacity,
+        actions: evalCtx.actions,
+        schedules: evalCtx.schedules,
+        hardConstraints: evalCtx.hardConstraints,
+      },
+      { onlyUnsetDueDates: true, respectTargetDate: true },
+    );
+  });
 
   let hasDelete = false;
   let hasCommittedMemory = false;
   let hasPlanTree = false;
   let hasUrgentScheduleChange = false;
+  let hasNonMemoryMutation = false;
   let mutationCount = 0;
 
   const hypothetical: HypotheticalScheduleChanges = {
@@ -722,7 +942,58 @@ export async function evaluateOperationBatch(
     newActions: [],
   };
 
-  for (const op of operations) {
+  interface PlannedBlockCheck {
+    opIndex: number;
+    title: string;
+    date: string;
+    startMin: number;
+    endMin: number;
+    durationMinutes: number;
+    priority: ActionPriority;
+    actionDueDate?: string | null;
+    projectDeadline?: string | null;
+    goalTargetDate?: string | null;
+    actionId?: string;
+    goalId?: string | null;
+    projectId?: string | null;
+  }
+
+  interface PlannedDateCheck {
+    opIndex: number;
+    title: string;
+    date: string;
+    targetId?: string;
+    projectDeadline?: string | null;
+    goalTargetDate?: string | null;
+  }
+
+  const plannedBlocks: PlannedBlockCheck[] = [];
+  const plannedDates: PlannedDateCheck[] = [];
+  const addedDailyMinutes = new Map<string, number>();
+  const addDayMin = (date: string, mins: number) => {
+    addedDailyMinutes.set(date, (addedDailyMinutes.get(date) ?? 0) + mins);
+  };
+
+  const resolveParentBounds = (act?: Action) => {
+    if (!act) return { projectDeadline: null, goalTargetDate: null };
+    const proj = act.projectId ? projectMap.get(act.projectId) : undefined;
+    const goal = act.goalId
+      ? goalMap.get(act.goalId)
+      : proj?.goalId
+        ? goalMap.get(proj.goalId)
+        : undefined;
+    return {
+      projectDeadline: proj?.deadline ?? null,
+      goalTargetDate: goal?.targetDate ?? null,
+    };
+  };
+
+  for (let opIdx = 0; opIdx < effectiveOps.length; opIdx++) {
+    const op = effectiveOps[opIdx];
+    if (op.kind !== "SAVE_THINKING_RECORD" && op.kind !== "RECORD_CAPACITY_FEEDBACK") {
+      hasNonMemoryMutation = true;
+    }
+
     if (op.kind === "CREATE_GOAL_TREE") {
       hasPlanTree = true;
       mutationCount += 1 + (op.actions?.length ?? 0) + (op.milestones?.length ?? 0);
@@ -733,25 +1004,92 @@ export async function evaluateOperationBatch(
           ? `${op.milestones?.length ?? 0} cột mốc, ${op.actions?.length ?? 0} hành động, ${op.measurements?.length ?? 0} KPI`
           : `${op.milestones?.length ?? 0} milestone(s), ${op.actions?.length ?? 0} action(s)`,
       });
+      if (op.goal.targetDate) {
+        plannedDates.push({ opIndex: opIdx, title: op.goal.title, date: op.goal.targetDate });
+      }
+      if (op.project?.deadline) {
+        plannedDates.push({
+          opIndex: opIdx,
+          title: op.project.name,
+          date: op.project.deadline,
+          goalTargetDate: op.goal.targetDate ?? null,
+        });
+      }
+      for (const m of op.milestones ?? []) {
+        if (m.targetDate) {
+          plannedDates.push({
+            opIndex: opIdx,
+            title: m.title,
+            date: m.targetDate,
+            projectDeadline: op.project?.deadline ?? null,
+            goalTargetDate: op.goal.targetDate ?? null,
+          });
+        }
+      }
       for (const act of op.actions ?? []) {
+        const dur = act.estimatedDurationMinutes ?? 45;
         hypothetical.newActions!.push({
           title: act.title,
           priority: act.priority ?? "MEDIUM",
           dueDate: act.dueDate ?? null,
-          estimatedDurationMinutes: act.estimatedDurationMinutes ?? 45,
+          estimatedDurationMinutes: dur,
         });
+        if (act.dueDate) {
+          addDayMin(act.dueDate, dur);
+          plannedDates.push({
+            opIndex: opIdx,
+            title: act.title,
+            date: act.dueDate,
+            projectDeadline: op.project?.deadline ?? null,
+            goalTargetDate: op.goal.targetDate ?? null,
+          });
+        }
+        if (
+          evalCtx.hardConstraints?.maxContinuousMinutes !== undefined &&
+          dur > evalCtx.hardConstraints.maxContinuousMinutes
+        ) {
+          hardConstraintViolations.push({
+            kind: "MAX_CONTINUOUS",
+            operationIndex: opIdx,
+            targetTitle: act.title,
+            date: act.dueDate ?? undefined,
+            message: vi
+              ? `Công việc "${act.title}" (${dur}p) vượt giới hạn liên tục ${evalCtx.hardConstraints.maxContinuousMinutes}p.`
+              : `Action "${act.title}" (${dur}m) exceeds ${evalCtx.hardConstraints.maxContinuousMinutes}m continuous limit.`,
+          });
+        }
       }
     } else if (op.kind === "CREATE_ENTITY") {
       mutationCount++;
       const title = String(op.data.title ?? op.data.name ?? op.data.label ?? op.entityType);
       preview.push({ actionLabel: vi ? "Tạo mới" : "Create", targetTitle: title });
       if (op.entityType === "action") {
+        const dueDate = optDateStr(op.data.dueDate) ?? null;
+        const dur = optNumber(op.data.estimatedDurationMinutes, 10, 240) ?? 45;
         hypothetical.newActions!.push({
           title,
           priority: optPriority(op.data.priority) ?? "MEDIUM",
-          dueDate: optDateStr(op.data.dueDate) ?? null,
-          estimatedDurationMinutes: optNumber(op.data.estimatedDurationMinutes, 10, 240) ?? 45,
+          dueDate,
+          estimatedDurationMinutes: dur,
         });
+        if (dueDate) {
+          addDayMin(dueDate, dur);
+          plannedDates.push({ opIndex: opIdx, title, date: dueDate });
+        }
+        if (
+          evalCtx.hardConstraints?.maxContinuousMinutes !== undefined &&
+          dur > evalCtx.hardConstraints.maxContinuousMinutes
+        ) {
+          hardConstraintViolations.push({
+            kind: "MAX_CONTINUOUS",
+            operationIndex: opIdx,
+            targetTitle: title,
+            date: dueDate ?? undefined,
+            message: vi
+              ? `Công việc "${title}" (${dur}p) vượt giới hạn liên tục ${evalCtx.hardConstraints.maxContinuousMinutes}p.`
+              : `Action "${title}" (${dur}m) exceeds ${evalCtx.hardConstraints.maxContinuousMinutes}m continuous limit.`,
+          });
+        }
       }
     } else if (op.kind === "UPDATE_ENTITY") {
       mutationCount++;
@@ -777,6 +1115,15 @@ export async function evaluateOperationBatch(
         preview.push({ actionLabel: vi ? "Cập nhật" : "Update", targetTitle: title });
         if (op.entityType === "action" && typeof op.patch.dueDate === "string") {
           hypothetical.shiftDueDates!.push({ actionId: op.id, toDate: op.patch.dueDate });
+          const act = actionMap.get(op.id);
+          const bounds = resolveParentBounds(act);
+          plannedDates.push({
+            opIndex: opIdx,
+            title,
+            date: op.patch.dueDate,
+            targetId: op.id,
+            ...bounds,
+          });
         }
       }
     } else if (op.kind === "DELETE_ENTITY") {
@@ -837,6 +1184,30 @@ export async function evaluateOperationBatch(
           targetTitle: act.title,
           impact: formatHourRange(startAt, endAt, tz),
         });
+        const startMin = op.startHour * 60 + (op.startMinute ?? 0);
+        const bounds = resolveParentBounds(act);
+        plannedBlocks.push({
+          opIndex: opIdx,
+          title: act.title,
+          date: op.date,
+          startMin,
+          endMin: startMin + op.durationMinutes,
+          durationMinutes: op.durationMinutes,
+          priority: act.priority,
+          actionDueDate: act.dueDate,
+          actionId: act.id,
+          goalId: act.goalId,
+          projectId: act.projectId,
+          ...bounds,
+        });
+        addDayMin(op.date, op.durationMinutes);
+        plannedDates.push({
+          opIndex: opIdx,
+          title: act.title,
+          date: op.date,
+          targetId: act.id,
+          ...bounds,
+        });
       }
     } else if (op.kind === "CREATE_SCHEDULED_EVENT") {
       mutationCount++;
@@ -853,6 +1224,18 @@ export async function evaluateOperationBatch(
         targetTitle: op.title,
         impact: formatHourRange(startAt, endAt, tz),
       });
+      const startMin = op.startHour * 60 + (op.startMinute ?? 0);
+      plannedBlocks.push({
+        opIndex: opIdx,
+        title: op.title,
+        date: op.date,
+        startMin,
+        endMin: startMin + op.durationMinutes,
+        durationMinutes: op.durationMinutes,
+        priority: op.priority,
+      });
+      addDayMin(op.date, op.durationMinutes);
+      plannedDates.push({ opIndex: opIdx, title: op.title, date: op.date });
     } else if (op.kind === "MOVE_SCHEDULE") {
       mutationCount++;
       const sched = scheduleMap.get(op.scheduleId);
@@ -872,6 +1255,32 @@ export async function evaluateOperationBatch(
           actionLabel: vi ? "Dời lịch" : "Move schedule",
           targetTitle: op.actionTitle,
           impact: `${formatHourRange(op.fromStartAt, op.fromEndAt, tz)} → ${formatHourRange(op.toStartAt, op.toEndAt, tz)}`,
+        });
+        const toDate = formatDateInTimezone(new Date(op.toStartAt), tz);
+        const startMin = minuteOfDayInTimezone(op.toStartAt, tz);
+        const dur = Math.max(15, Math.round((Date.parse(op.toEndAt) - Date.parse(op.toStartAt)) / 60000));
+        const bounds = resolveParentBounds(act);
+        plannedBlocks.push({
+          opIndex: opIdx,
+          title: op.actionTitle,
+          date: toDate,
+          startMin,
+          endMin: startMin + dur,
+          durationMinutes: dur,
+          priority: act?.priority ?? "MEDIUM",
+          actionDueDate: act?.dueDate,
+          actionId: act?.id,
+          goalId: act?.goalId,
+          projectId: act?.projectId,
+          ...bounds,
+        });
+        addDayMin(toDate, dur);
+        plannedDates.push({
+          opIndex: opIdx,
+          title: op.actionTitle,
+          date: toDate,
+          targetId: act?.id,
+          ...bounds,
         });
       }
     } else if (op.kind === "REMOVE_SCHEDULE") {
@@ -896,6 +1305,14 @@ export async function evaluateOperationBatch(
           actionLabel: vi ? "Đổi hạn" : "Shift due date",
           targetTitle: op.actionTitle,
           impact: `${op.fromDueDate ?? "—"} → ${op.toDueDate}`,
+        });
+        const bounds = resolveParentBounds(act);
+        plannedDates.push({
+          opIndex: opIdx,
+          title: op.actionTitle,
+          date: op.toDueDate,
+          targetId: act.id,
+          ...bounds,
         });
       }
     } else if (op.kind === "SPLIT_ACTION") {
@@ -931,28 +1348,180 @@ export async function evaluateOperationBatch(
       warnings: [],
       preview,
       primaryLabel: vi ? "Xác nhận" : "Confirm",
-      primaryOperations: operations,
+      primaryOperations: effectiveOps,
+      conflicts: [],
+      overloadedDays: [],
+      streakOverloadDays: [],
+      deadlineViolations: [],
+      hardConstraintViolations: [],
+      overloadDeficitMinutes: 0,
+      hasOverload: false,
+      hasConflicts: false,
+      hasRepairableConflicts: false,
     };
   }
 
-  // Run dry-run simulation against real calibrated capacity
+  const effectiveBusyWindows = mergeEffectiveBusyWindows(evalCtx.capacity.busyWindows, evalCtx.hardConstraints);
+  const effectiveMaxContinuous = Math.min(
+    evalCtx.capacity.maxContinuousMinutes,
+    evalCtx.hardConstraints?.maxContinuousMinutes ?? evalCtx.capacity.maxContinuousMinutes,
+  );
+  const effectiveDailyCapacity = Math.min(
+    evalCtx.capacity.dailyCapacityMinutes,
+    evalCtx.hardConstraints?.maxDailyMinutes ?? evalCtx.capacity.dailyCapacityMinutes,
+  );
+
+  // Run dry-run simulation against real calibrated capacity + hard constraints
   const sim = simulateScheduleAndWorkload(
-    options.actions,
-    options.schedules,
+    evalCtx.actions,
+    evalCtx.schedules,
     {
-      dailyCapacityMinutes: options.capacity.dailyCapacityMinutes,
-      workStartHour: options.capacity.workStartHour,
-      workEndHour: options.capacity.workEndHour,
-      maxContinuousMinutes: options.capacity.maxContinuousMinutes,
-      bufferMinutes: options.capacity.bufferMinutes,
-      busyWindows: options.capacity.busyWindows,
-      horizonDays: 14,
+      dailyCapacityMinutes: effectiveDailyCapacity,
+      workStartHour: evalCtx.capacity.workStartHour,
+      workEndHour: evalCtx.capacity.workEndHour,
+      maxContinuousMinutes: effectiveMaxContinuous,
+      bufferMinutes: evalCtx.capacity.bufferMinutes,
+      busyWindows: effectiveBusyWindows,
+      horizonDays: evalCtx.horizonDays ?? 14,
       timeZone: tz,
-      lang: options.lang,
+      lang: evalCtx.lang,
     },
-    options.today,
+    evalCtx.today,
     hypothetical,
   );
+
+  // Check deadline violations (project deadline, goal targetDate)
+  for (const blk of plannedBlocks) {
+    if (blk.projectDeadline && blk.date > blk.projectDeadline) {
+      deadlineViolations.push(
+        vi
+          ? `Lịch "${blk.title}" (${blk.date}) vượt quá deadline dự án (${blk.projectDeadline}).`
+          : `Schedule for "${blk.title}" (${blk.date}) exceeds project deadline (${blk.projectDeadline}).`,
+      );
+    }
+    if (blk.goalTargetDate && blk.date > blk.goalTargetDate) {
+      deadlineViolations.push(
+        vi
+          ? `Lịch "${blk.title}" (${blk.date}) vượt quá ngày đích mục tiêu (${blk.goalTargetDate}).`
+          : `Schedule for "${blk.title}" (${blk.date}) exceeds goal target date (${blk.goalTargetDate}).`,
+      );
+    }
+  }
+  for (const pd of plannedDates) {
+    if (pd.projectDeadline && pd.date > pd.projectDeadline) {
+      deadlineViolations.push(
+        vi
+          ? `"${pd.title}" (${pd.date}) vượt deadline dự án (${pd.projectDeadline}).`
+          : `"${pd.title}" (${pd.date}) exceeds project deadline (${pd.projectDeadline}).`,
+      );
+    }
+    if (pd.goalTargetDate && pd.date > pd.goalTargetDate) {
+      deadlineViolations.push(
+        vi
+          ? `"${pd.title}" (${pd.date}) vượt ngày đích mục tiêu (${pd.goalTargetDate}).`
+          : `"${pd.title}" (${pd.date}) exceeds goal target date (${pd.goalTargetDate}).`,
+      );
+    }
+  }
+
+  // Check hardConstraints (fixedBusySlots, noWorkAfterMinute, noWorkBeforeMinute, maxContinuous, hardDeadlines, maxDailyMinutes)
+  const hc = evalCtx.hardConstraints;
+  if (hc) {
+    for (const blk of plannedBlocks) {
+      const dow = weekdayOfDate(blk.date);
+      for (const slot of hc.fixedBusySlots ?? []) {
+        const matchesDay = slot.date ? slot.date === blk.date : Boolean(slot.daysOfWeek?.includes(dow));
+        if (!matchesDay) continue;
+        if (slot.startMinute < blk.endMin && slot.endMinute > blk.startMin) {
+          hardConstraintViolations.push({
+            kind: "FIXED_BUSY_SLOT",
+            operationIndex: blk.opIndex,
+            targetTitle: blk.title,
+            date: blk.date,
+            message: vi
+              ? `Vi phạm khung bận cố định "${slot.label}" trên "${blk.title}" ngày ${blk.date}.`
+              : `Violates fixed busy slot "${slot.label}" for "${blk.title}" on ${blk.date}.`,
+          });
+        }
+      }
+
+      if (hc.noWorkAfterMinute !== undefined && blk.endMin > hc.noWorkAfterMinute) {
+        const hh = String(Math.floor(hc.noWorkAfterMinute / 60)).padStart(2, "0");
+        const mm = String(hc.noWorkAfterMinute % 60).padStart(2, "0");
+        hardConstraintViolations.push({
+          kind: "NO_WORK_AFTER",
+          operationIndex: blk.opIndex,
+          targetTitle: blk.title,
+          date: blk.date,
+          message: vi
+            ? `"${blk.title}" kết thúc quá giờ giới hạn ${hh}:${mm}.`
+            : `"${blk.title}" runs past curfew ${hh}:${mm}.`,
+        });
+      }
+
+      if (hc.noWorkBeforeMinute !== undefined && blk.startMin < hc.noWorkBeforeMinute) {
+        const hh = String(Math.floor(hc.noWorkBeforeMinute / 60)).padStart(2, "0");
+        const mm = String(hc.noWorkBeforeMinute % 60).padStart(2, "0");
+        hardConstraintViolations.push({
+          kind: "NO_WORK_BEFORE",
+          operationIndex: blk.opIndex,
+          targetTitle: blk.title,
+          date: blk.date,
+          message: vi
+            ? `"${blk.title}" bắt đầu trước giờ cho phép ${hh}:${mm}.`
+            : `"${blk.title}" starts before allowed hour ${hh}:${mm}.`,
+        });
+      }
+
+      if (hc.maxContinuousMinutes !== undefined && blk.durationMinutes > hc.maxContinuousMinutes) {
+        hardConstraintViolations.push({
+          kind: "MAX_CONTINUOUS",
+          operationIndex: blk.opIndex,
+          targetTitle: blk.title,
+          date: blk.date,
+          message: vi
+            ? `"${blk.title}" dài ${blk.durationMinutes}p, vượt mức liên tục tối đa ${hc.maxContinuousMinutes}p.`
+            : `"${blk.title}" (${blk.durationMinutes}m) exceeds ${hc.maxContinuousMinutes}m continuous limit.`,
+        });
+      }
+    }
+
+    if ((hc.hardDeadlines?.length ?? 0) > 0) {
+      for (const pd of plannedDates) {
+        for (const hd of hc.hardDeadlines!) {
+          const matchesTarget =
+            (hd.targetId && pd.targetId && hd.targetId === pd.targetId) ||
+            scoreTitleMatch(hd.label, pd.title) >= 0.45 ||
+            (hc.hardDeadlines!.length === 1 && hasPlanTree);
+          if (matchesTarget && pd.date > hd.dueDate) {
+            hardConstraintViolations.push({
+              kind: "HARD_DEADLINE",
+              operationIndex: pd.opIndex,
+              targetTitle: pd.title,
+              date: pd.date,
+              message: vi
+                ? `"${pd.title}" (${pd.date}) vi phạm hạn cứng "${hd.label}" (${hd.dueDate}).`
+                : `"${pd.title}" (${pd.date}) violates hard deadline "${hd.label}" (${hd.dueDate}).`,
+            });
+          }
+        }
+      }
+    }
+
+    if (hc.maxDailyMinutes !== undefined) {
+      for (const [date, mins] of addedDailyMinutes.entries()) {
+        if (mins > hc.maxDailyMinutes) {
+          hardConstraintViolations.push({
+            kind: "MAX_DAILY_MINUTES",
+            date,
+            message: vi
+              ? `Tổng thời lượng mới ngày ${date} (${mins}p) vượt trần ${hc.maxDailyMinutes}p/ngày.`
+              : `Added minutes on ${date} (${mins}m) exceed ${hc.maxDailyMinutes}m/day cap.`,
+          });
+        }
+      }
+    }
+  }
 
   const touchesTimeOrPlan =
     hypothetical.addSchedules!.length > 0 ||
@@ -960,8 +1529,19 @@ export async function evaluateOperationBatch(
     hypothetical.shiftDueDates!.length > 0 ||
     hypothetical.newActions!.length > 0;
 
-  const hasOverload = touchesTimeOrPlan && (sim.overloadedDays.length > 0 || sim.burnoutLevel === "HIGH");
+  const streakOverloadDays = sim.dailyLoads.filter(
+    (d) => d.longestStreakMinutes > effectiveMaxContinuous * 1.4,
+  );
+  const overloadDeficitMinutes = sim.overloadedDays.reduce(
+    (sum, d) => sum + Math.max(0, d.totalLoadMinutes - d.capacityMinutes),
+    0,
+  );
+  const hasOverload =
+    touchesTimeOrPlan &&
+    (sim.overloadedDays.length > 0 || sim.burnoutLevel === "HIGH" || streakOverloadDays.length > 0);
   const hasConflicts = sim.conflicts.length > 0;
+  const hasHardViolations = hardConstraintViolations.length > 0;
+  const hasDeadlineViolations = deadlineViolations.length > 0;
 
   if (hasDelete) {
     reasons.push(vi ? "Thao tác có xóa/lưu trữ dữ liệu hiện có." : "Includes deletion/archival of existing items.");
@@ -980,11 +1560,24 @@ export async function evaluateOperationBatch(
     warnings.push(msg);
   }
   if (hasOverload) {
+    const shortageText = overloadDeficitMinutes > 0
+      ? vi
+        ? ` — thiếu ${formatShortageViEn(overloadDeficitMinutes, true)}`
+        : ` — short by ${formatShortageViEn(overloadDeficitMinutes, false)}`
+      : "";
     const msg = vi
-      ? `Vượt ngưỡng tải (${Math.round((options.capacity.dailyCapacityMinutes / 60) * 10) / 10}h/ngày) ở ${sim.overloadedDays.map((d) => `${d.date} (${Math.round(d.loadRatio * 100)}%)`).join(", ")}.`
-      : `Exceeds safe capacity on ${sim.overloadedDays.map((d) => `${d.date} (${Math.round(d.loadRatio * 100)}%)`).join(", ")}.`;
+      ? `Vượt ngưỡng tải (${Math.round((effectiveDailyCapacity / 60) * 10) / 10}h/ngày${shortageText}) ở ${sim.overloadedDays.map((d) => `${d.date} (${Math.round(d.loadRatio * 100)}%)`).join(", ")}.`
+      : `Exceeds safe capacity (${Math.round((effectiveDailyCapacity / 60) * 10) / 10}h/day${shortageText}) on ${sim.overloadedDays.map((d) => `${d.date} (${Math.round(d.loadRatio * 100)}%)`).join(", ")}.`;
     reasons.push(msg);
     warnings.push(msg);
+  }
+  for (const dv of deadlineViolations) {
+    reasons.push(dv);
+    warnings.push(dv);
+  }
+  for (const hcv of hardConstraintViolations) {
+    reasons.push(hcv.message);
+    warnings.push(hcv.message);
   }
   if (hasPlanTree) {
     reasons.push(
@@ -1001,41 +1594,70 @@ export async function evaluateOperationBatch(
     reasons.push(vi ? "Ghi nhận quyết định/ràng buộc chính thức vào bộ nhớ." : "Saves an official decision/constraint to memory.");
   }
 
+  const hasAssumptionsOrAmbiguity =
+    hasNonMemoryMutation &&
+    ((evalCtx.assumptions?.length ?? 0) > 0 || Boolean(evalCtx.isAmbiguousShort));
+  if (hasAssumptionsOrAmbiguity) {
+    reasons.push(
+      vi
+        ? "Đề xuất có giả định tự điền từ yêu cầu ngắn/mơ hồ — cần bạn xem trước khi lưu."
+        : "Draft contains assumptions for an underspecified request — review before applying.",
+    );
+  }
+
   // Classify Risk
   let riskLevel: "LOW" | "MODERATE" | "HIGH" = "LOW";
-  if (hasDelete || hasConflicts || hasOverload || hasUrgentScheduleChange || mutationCount > 3) {
-    riskLevel = hasDelete || hasOverload || hasConflicts ? "HIGH" : "MODERATE";
-  } else if (hasPlanTree || hasCommittedMemory) {
+  if (
+    hasDelete ||
+    hasConflicts ||
+    hasOverload ||
+    hasHardViolations ||
+    hasDeadlineViolations ||
+    hasUrgentScheduleChange ||
+    mutationCount > 3
+  ) {
+    riskLevel =
+      hasDelete || hasOverload || hasConflicts || hasHardViolations || hasDeadlineViolations
+        ? "HIGH"
+        : "MODERATE";
+  } else if (hasPlanTree || hasCommittedMemory || hasAssumptionsOrAmbiguity) {
     riskLevel = "MODERATE";
   }
 
   const requiresConfirmation = riskLevel !== "LOW";
 
-  // Build lighter / trade-off alternatives whenever overload, conflicts, or plan-overload exist
+  // Build lighter / trade-off alternatives whenever overload, conflicts, or constraint violations exist
   let lighterLabel: string | undefined;
   let lighterOperations: AgentOperation[] | undefined;
   const choices: TradeOffChoice[] = [];
 
-  if (requiresConfirmation && (hasOverload || hasConflicts)) {
+  if (requiresConfirmation && (hasOverload || hasConflicts || hasHardViolations || hasDeadlineViolations)) {
     const lighterDays = sim.dailyLoads
-      .filter((d) => d.date >= options.today && d.loadRatio < 0.75)
+      .filter((d) => d.date >= evalCtx.today && d.loadRatio < 0.75)
       .sort((a, b) => a.loadRatio - b.loadRatio);
 
-    // Build spread-out alternative for schedule shifts/creates using real conflict-free slots
-    if ((lighterDays.length > 0 || hasConflicts) && !hasPlanTree) {
+    if ((lighterDays.length > 0 || hasConflicts || hasHardViolations) && !hasPlanTree) {
       const candidateLighterDates = lighterDays.map((d) => d.date);
-      const virtualSchedules: ScheduleEntry[] = [...options.schedules];
+      const virtualSchedules: ScheduleEntry[] = [...evalCtx.schedules];
       const nowForSlots =
-        options.today === formatDateInTimezone(new Date(), tz)
+        evalCtx.today === formatDateInTimezone(new Date(), tz)
           ? new Date()
-          : new Date(localDateTimeToISO(options.today, options.capacity.workStartHour, 0, tz));
+          : new Date(localDateTimeToISO(evalCtx.today, evalCtx.capacity.workStartHour, 0, tz));
+      const slotWorkStart =
+        hc?.noWorkBeforeMinute !== undefined
+          ? Math.max(evalCtx.capacity.workStartHour, Math.ceil(hc.noWorkBeforeMinute / 60))
+          : evalCtx.capacity.workStartHour;
+      const slotWorkEnd =
+        hc?.noWorkAfterMinute !== undefined
+          ? Math.min(evalCtx.capacity.workEndHour, Math.floor(hc.noWorkAfterMinute / 60))
+          : evalCtx.capacity.workEndHour;
       const slotSettings = {
-        dailyCapacityMinutes: options.capacity.dailyCapacityMinutes,
-        workStartHour: options.capacity.workStartHour,
-        workEndHour: options.capacity.workEndHour,
-        maxContinuousMinutes: options.capacity.maxContinuousMinutes,
-        bufferMinutes: options.capacity.bufferMinutes,
-        busyWindows: options.capacity.busyWindows,
+        dailyCapacityMinutes: effectiveDailyCapacity,
+        workStartHour: Math.min(slotWorkStart, Math.max(5, slotWorkEnd - 1)),
+        workEndHour: Math.max(slotWorkEnd, slotWorkStart + 1),
+        maxContinuousMinutes: effectiveMaxContinuous,
+        bufferMinutes: evalCtx.capacity.bufferMinutes,
+        busyWindows: effectiveBusyWindows,
         timeZone: tz,
         now: nowForSlots,
       };
@@ -1045,31 +1667,38 @@ export async function evaluateOperationBatch(
         preferredDays: string[],
         excludeScheduleId?: string,
       ): FreeSlot | null => {
-        for (const day of preferredDays) {
-          const found = findConflictFreeSlots(options.actions, virtualSchedules, {
+        const searchDays = [...preferredDays];
+        for (const day of searchDays) {
+          const found = findConflictFreeSlots(evalCtx.actions, virtualSchedules, {
             startDate: day,
             endDate: day,
             durationMinutes,
             settings: slotSettings,
             excludeScheduleId,
-            maxResults: 1,
+            maxResults: 5,
+          }).filter((s) => {
+            const min = minuteOfDayInTimezone(s.startAt, tz);
+            return !isBlockBlockedByHardConstraints(s.date, min, min + durationMinutes, hc).blocked;
           });
           if (found.length > 0) return found[0];
         }
-        const fallbackFound = findConflictFreeSlots(options.actions, virtualSchedules, {
-          startDate: options.today,
-          endDate: addDaysISO(options.today, 13),
+        const fallbackFound = findConflictFreeSlots(evalCtx.actions, virtualSchedules, {
+          startDate: evalCtx.today,
+          endDate: addDaysISO(evalCtx.today, 13),
           durationMinutes,
           settings: slotSettings,
           excludeScheduleId,
-          maxResults: 1,
+          maxResults: 10,
+        }).filter((s) => {
+          const min = minuteOfDayInTimezone(s.startAt, tz);
+          return !isBlockBlockedByHardConstraints(s.date, min, min + durationMinutes, hc).blocked;
         });
         return fallbackFound[0] ?? null;
       };
 
       const chosenDates: string[] = [];
       let changedAny = false;
-      const spreadOps: AgentOperation[] = operations.map((op, idx) => {
+      const spreadOps: AgentOperation[] = effectiveOps.map((op, idx) => {
         const rotatedDays =
           candidateLighterDates.length > 0
             ? [
@@ -1077,7 +1706,7 @@ export async function evaluateOperationBatch(
                 ...candidateLighterDates.slice(0, idx % candidateLighterDates.length),
               ]
             : [];
-        const fallbackDay = rotatedDays[0] ?? options.today;
+        const fallbackDay = rotatedDays[0] ?? evalCtx.today;
 
         if (op.kind === "SHIFT_DUE_DATE") {
           if (op.toDueDate !== fallbackDay) changedAny = true;
@@ -1085,7 +1714,8 @@ export async function evaluateOperationBatch(
           return { ...op, toDueDate: fallbackDay };
         }
         if (op.kind === "SCHEDULE_ACTION") {
-          const slot = pickFreeSlot(op.durationMinutes, rotatedDays);
+          const dur = Math.min(op.durationMinutes, effectiveMaxContinuous);
+          const slot = pickFreeSlot(dur, rotatedDays);
           if (slot) {
             const minOfDay = minuteOfDayInTimezone(slot.startAt, tz);
             virtualSchedules.push({
@@ -1104,12 +1734,14 @@ export async function evaluateOperationBatch(
               date: slot.date,
               startHour: Math.floor(minOfDay / 60),
               startMinute: minOfDay % 60,
+              durationMinutes: dur,
             };
           }
-          return { ...op, date: fallbackDay };
+          return { ...op, date: fallbackDay, durationMinutes: dur };
         }
         if (op.kind === "CREATE_SCHEDULED_EVENT") {
-          const slot = pickFreeSlot(op.durationMinutes, rotatedDays);
+          const dur = Math.min(op.durationMinutes, effectiveMaxContinuous);
+          const slot = pickFreeSlot(dur, rotatedDays);
           if (slot) {
             const minOfDay = minuteOfDayInTimezone(slot.startAt, tz);
             virtualSchedules.push({
@@ -1128,12 +1760,16 @@ export async function evaluateOperationBatch(
               date: slot.date,
               startHour: Math.floor(minOfDay / 60),
               startMinute: minOfDay % 60,
+              durationMinutes: dur,
             };
           }
-          return { ...op, date: fallbackDay };
+          return { ...op, date: fallbackDay, durationMinutes: dur };
         }
         if (op.kind === "MOVE_SCHEDULE") {
-          const dur = Math.max(15, Math.round((Date.parse(op.toEndAt) - Date.parse(op.toStartAt)) / 60000));
+          const dur = Math.min(
+            effectiveMaxContinuous,
+            Math.max(15, Math.round((Date.parse(op.toEndAt) - Date.parse(op.toStartAt)) / 60000)),
+          );
           const slot = pickFreeSlot(dur, rotatedDays, op.scheduleId);
           if (slot) {
             const existingIdx = virtualSchedules.findIndex((s) => s.id === op.scheduleId);
@@ -1158,8 +1794,8 @@ export async function evaluateOperationBatch(
             chosenDates.push(slot.date);
             return { ...op, toStartAt: slot.startAt, toEndAt: slot.endAt };
           }
-          const toStartAt = localDateTimeToISO(fallbackDay, options.capacity.workStartHour, 0, tz);
-          const toEndAt = computeLocalEndISO(fallbackDay, options.capacity.workStartHour, 0, dur, tz);
+          const toStartAt = localDateTimeToISO(fallbackDay, slotSettings.workStartHour, 0, tz);
+          const toEndAt = computeLocalEndISO(fallbackDay, slotSettings.workStartHour, 0, dur, tz);
           chosenDates.push(fallbackDay);
           return { ...op, toStartAt, toEndAt };
         }
@@ -1168,7 +1804,7 @@ export async function evaluateOperationBatch(
 
       if (candidateLighterDates.length > 0 || changedAny) {
         const displayDates = Array.from(new Set(chosenDates.length > 0 ? chosenDates : candidateLighterDates));
-        const firstDisplay = displayDates[0] ?? options.today;
+        const firstDisplay = displayDates[0] ?? evalCtx.today;
         lighterLabel = vi
           ? `Dàn đều sang khung trống (${firstDisplay})`
           : `Spread onto free slots (${firstDisplay})`;
@@ -1186,24 +1822,76 @@ export async function evaluateOperationBatch(
           operations: spreadOps,
         });
       }
+
+      // Add a 3rd choice when multiple ops allow keeping URGENT/HIGH and deferring LOW/MEDIUM
+      if (effectiveOps.length >= 2) {
+        const deferOps = effectiveOps.filter((op) => {
+          if (op.kind === "CREATE_SCHEDULED_EVENT") return op.priority === "URGENT" || op.priority === "HIGH";
+          if (op.kind === "SCHEDULE_ACTION" || op.kind === "SHIFT_DUE_DATE") {
+            const act = actionMap.get(op.actionId);
+            return act?.priority === "URGENT" || act?.priority === "HIGH";
+          }
+          return true;
+        });
+        if (deferOps.length > 0 && deferOps.length < effectiveOps.length) {
+          choices.push({
+            optionId: "opt-keep-high-only",
+            label: vi ? "Chỉ giữ việc ưu tiên Cao/Khẩn" : "Keep High/Urgent items only",
+            rationale: vi
+              ? "Giảm phạm vi ngay lập tức bằng cách tạm gác việc ưu tiên Thấp/Trung bình."
+              : "Reduces immediate load by omitting LOW/MEDIUM items.",
+            impactSummary: vi
+              ? `Giữ ${deferOps.length}/${effectiveOps.length} mục quan trọng nhất.`
+              : `Keeps ${deferOps.length}/${effectiveOps.length} highest-priority items.`,
+            operations: deferOps,
+          });
+        }
+      }
     } else if (hasPlanTree) {
-      // Build lighter plan (fewer initial actions + +30% longer target horizon)
-      const lighterPlanOps: AgentOperation[] = operations.map((op) => {
+      const pacedFullOps: AgentOperation[] = effectiveOps.map((op) => {
         if (op.kind !== "CREATE_GOAL_TREE") return op;
-        const shiftedActions = (op.actions ?? []).slice(0, 3).map((a, idx) => ({
-          ...a,
-          dueDate: addDaysISO(options.today, (idx + 1) * 3),
-          estimatedDurationMinutes: Math.min(45, a.estimatedDurationMinutes ?? 45),
-        }));
-        return {
+        return paceGoalTreeActions(
+          op,
+          {
+            today: evalCtx.today,
+            timeZone: tz,
+            capacity: evalCtx.capacity,
+            actions: evalCtx.actions,
+            schedules: evalCtx.schedules,
+            hardConstraints: evalCtx.hardConstraints,
+          },
+          { onlyUnsetDueDates: false, respectTargetDate: false },
+        );
+      });
+
+      const lighterPlanOps: AgentOperation[] = effectiveOps.map((op) => {
+        if (op.kind !== "CREATE_GOAL_TREE") return op;
+        const reduced: Extract<AgentOperation, { kind: "CREATE_GOAL_TREE" }> = {
           ...op,
           goal: {
             ...op.goal,
             targetDate: op.goal.targetDate ? addDaysISO(op.goal.targetDate, 30) : null,
           },
-          actions: shiftedActions,
+          actions: (op.actions ?? []).slice(0, 3).map((a) => ({
+            ...a,
+            dueDate: null,
+            estimatedDurationMinutes: Math.min(45, effectiveMaxContinuous, a.estimatedDurationMinutes ?? 45),
+          })),
         };
+        return paceGoalTreeActions(
+          reduced,
+          {
+            today: evalCtx.today,
+            timeZone: tz,
+            capacity: evalCtx.capacity,
+            actions: evalCtx.actions,
+            schedules: evalCtx.schedules,
+            hardConstraints: evalCtx.hardConstraints,
+          },
+          { onlyUnsetDueDates: false, respectTargetDate: false },
+        );
       });
+
       lighterLabel = vi ? "Tạo lộ trình giảm tải (giãn nhịp & rút gọn bước đầu)" : "Create lighter-paced plan";
       lighterOperations = lighterPlanOps;
       choices.push({
@@ -1216,6 +1904,15 @@ export async function evaluateOperationBatch(
         isRecommended: true,
         operations: lighterPlanOps,
       });
+      choices.push({
+        optionId: "opt-paced-plan",
+        label: vi ? "Giữ đủ việc nhưng rải đều nhiều ngày" : "Keep all actions & spread across days",
+        rationale: vi
+          ? "Giữ nguyên phạm vi đầu việc nhưng tự động rải ngày thực hiện theo quỹ giờ từng ngày."
+          : "Keeps full scope while pacing due dates across capacity-safe days.",
+        impactSummary: vi ? "Không mất đầu việc, tránh dồn quá tải 1 ngày." : "Preserves scope while avoiding single-day overload.",
+        operations: pacedFullOps,
+      });
     }
 
     choices.unshift({
@@ -1226,7 +1923,7 @@ export async function evaluateOperationBatch(
       rationale: vi ? "Thực hiện đúng theo phương án chính." : "Execute primary option.",
       impactSummary: warnings[0] ?? (vi ? "Thay đổi trực tiếp dữ liệu." : "Applies changes directly."),
       isRecommended: choices.length === 0,
-      operations,
+      operations: effectiveOps,
     });
   }
 
@@ -1238,7 +1935,14 @@ export async function evaluateOperationBatch(
         ? vi ? "Xác nhận lưu quyết định" : "Confirm decision"
         : vi ? "Áp dụng thay đổi" : "Apply changes";
 
-  void container;
+  const hasRepairableConflicts =
+    hasConflicts ||
+    hardConstraintViolations.some(
+      (v) =>
+        v.kind === "FIXED_BUSY_SLOT" ||
+        v.kind === "NO_WORK_AFTER" ||
+        v.kind === "NO_WORK_BEFORE",
+    );
 
   return {
     valid: true,
@@ -1249,11 +1953,36 @@ export async function evaluateOperationBatch(
     warnings,
     preview,
     primaryLabel,
-    primaryOperations: operations,
+    primaryOperations: effectiveOps,
     lighterLabel,
     lighterOperations,
     choices: choices.length > 0 ? choices : undefined,
+    simulation: sim,
+    conflicts: sim.conflicts,
+    overloadedDays: sim.overloadedDays,
+    streakOverloadDays,
+    deadlineViolations,
+    hardConstraintViolations,
+    overloadDeficitMinutes,
+    hasOverload,
+    hasConflicts,
+    hasRepairableConflicts,
   };
+}
+
+/**
+ * Deterministic server-side safety evaluation:
+ * Delegates directly to SSOT `evaluatePlannedOperations`.
+ */
+export async function evaluateOperationBatch(
+  container: ApplicationContainer,
+  user: AuthenticatedUserContext,
+  operations: AgentOperation[],
+  options: EvaluatePlannedOperationsContext,
+): Promise<PlannedOperationsEvaluation> {
+  void container;
+  void user;
+  return evaluatePlannedOperations(operations, options);
 }
 
 export async function executeAgentOperations(
