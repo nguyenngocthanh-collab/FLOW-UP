@@ -1,3 +1,4 @@
+import type { AgentRouteKind } from "./agent-router.ts";
 import type { LLMToolDeclaration } from "./model-registry.ts";
 
 export const READ_ONLY_TOOL_NAMES = new Set([
@@ -15,36 +16,33 @@ export const AGENT_TOOL_DECLARATIONS: LLMToolDeclaration[] = [
   // --- READ TOOLS ---
   {
     name: "get_workspace_overview",
-    description:
-      "Return a compact overview of active goals, projects, milestones, open actions, and upcoming schedules with their IDs.",
+    description: "Get active goals, projects, milestones, actions, and schedules.",
     parametersJsonSchema: {
       type: "object",
       properties: {
-        includeCompleted: { type: "boolean", description: "Include recently completed actions (default false)." },
+        includeCompleted: { type: "boolean" },
       },
     },
   },
   {
     name: "search_entities",
-    description:
-      "Fuzzy search across goals, projects, milestones, and actions by title/description (Vietnamese accent-insensitive). Always call before editing or deleting by name.",
+    description: "Fuzzy accent-insensitive search across goals, projects, milestones, and actions.",
     parametersJsonSchema: {
       type: "object",
       properties: {
-        query: { type: "string", description: "Keywords or partial title to search for." },
+        query: { type: "string" },
         types: {
           type: "array",
           items: { type: "string", enum: ["goal", "project", "milestone", "action"] },
-          description: "Optional filter of entity types.",
         },
-        includeCompleted: { type: "boolean", description: "Include completed actions/milestones." },
+        includeCompleted: { type: "boolean" },
       },
       required: ["query"],
     },
   },
   {
     name: "get_entity",
-    description: "Fetch full details of a single goal, project, milestone, or action by its ID.",
+    description: "Get full details of one entity by type and ID.",
     parametersJsonSchema: {
       type: "object",
       properties: {
@@ -56,25 +54,24 @@ export const AGENT_TOOL_DECLARATIONS: LLMToolDeclaration[] = [
   },
   {
     name: "get_schedule",
-    description: "Retrieve scheduled time blocks between startDate and endDate (YYYY-MM-DD) along with their action titles and priorities.",
+    description: "Get scheduled blocks between startDate and endDate (YYYY-MM-DD).",
     parametersJsonSchema: {
       type: "object",
       properties: {
-        startDate: { type: "string", description: "YYYY-MM-DD" },
-        endDate: { type: "string", description: "YYYY-MM-DD" },
+        startDate: { type: "string" },
+        endDate: { type: "string" },
       },
       required: ["startDate", "endDate"],
     },
   },
   {
     name: "analyze_workload",
-    description:
-      "Analyze real daily workload, calibrated capacity, burnout score, overdue/unscheduled items, and time conflicts. Supports dry-run hypotheticalChanges BEFORE proposing or executing schedule edits.",
+    description: "Analyze daily workload, burnout, conflicts, and dry-run hypotheticalChanges (dates YYYY-MM-DD, horizon 7-28d).",
     parametersJsonSchema: {
       type: "object",
       properties: {
-        startDate: { type: "string", description: "YYYY-MM-DD (defaults to today)" },
-        horizonDays: { type: "number", description: "7 to 28 days (default 7)" },
+        startDate: { type: "string" },
+        horizonDays: { type: "number" },
         hypotheticalChanges: {
           type: "object",
           properties: {
@@ -136,12 +133,12 @@ export const AGENT_TOOL_DECLARATIONS: LLMToolDeclaration[] = [
   },
   {
     name: "find_free_slots",
-    description: "Find conflict-free open calendar slots respecting existing schedules, buffers, and busy windows.",
+    description: "Find conflict-free calendar slots between startDate and endDate (YYYY-MM-DD).",
     parametersJsonSchema: {
       type: "object",
       properties: {
-        startDate: { type: "string", description: "YYYY-MM-DD" },
-        endDate: { type: "string", description: "YYYY-MM-DD" },
+        startDate: { type: "string" },
+        endDate: { type: "string" },
         durationMinutes: { type: "number" },
         preferredStartHour: { type: "number" },
         preferredEndHour: { type: "number" },
@@ -151,8 +148,7 @@ export const AGENT_TOOL_DECLARATIONS: LLMToolDeclaration[] = [
   },
   {
     name: "get_saved_context",
-    description:
-      "Retrieve saved personal context, past analyses, and prior decisions (with revisit conditions) from FLOW-UP's Thinking Memory layer.",
+    description: "Retrieve saved personal context, analyses, and decisions from Thinking Memory.",
     parametersJsonSchema: {
       type: "object",
       properties: {
@@ -166,12 +162,11 @@ export const AGENT_TOOL_DECLARATIONS: LLMToolDeclaration[] = [
   },
   {
     name: "web_lookup_reference",
-    description:
-      "Single-shot external web grounding (max 1 call per turn). Use ONLY when initiating a new plan or giving practical advice missing real-world benchmark/cost/method reference data.",
+    description: "Single-shot external web lookup (max 1/turn) for missing real-world benchmarks/timelines.",
     parametersJsonSchema: {
       type: "object",
       properties: {
-        query: { type: "string", description: "Focused search query to get real benchmarks, timelines, or methods." },
+        query: { type: "string" },
       },
       required: ["query"],
     },
@@ -180,12 +175,11 @@ export const AGENT_TOOL_DECLARATIONS: LLMToolDeclaration[] = [
   // --- WRITE & CONTROL TOOLS (staged into server pipeline) ---
   {
     name: "create_goal_tree",
-    description:
-      "Propose or create a structured plan (Goal + optional Project + Milestones + Measurements + Actions) with clear rationale, expected outcome, resources, costs, and risks.",
+    description: "Propose/create structured plan (Goal + optional Project, Milestones, Measurements, Actions).",
     parametersJsonSchema: {
       type: "object",
       properties: {
-        rationale: { type: "string", description: "Why this strategy fits the user's reality." },
+        rationale: { type: "string" },
         expectedOutcome: { type: "string" },
         estimatedResources: { type: "array", items: { type: "string" } },
         estimatedCosts: { type: "array", items: { type: "string" } },
@@ -205,7 +199,7 @@ export const AGENT_TOOL_DECLARATIONS: LLMToolDeclaration[] = [
             description: { type: "string" },
             category: { type: "string" },
             successCriteria: { type: "string" },
-            targetDate: { type: ["string", "null"] },
+            targetDate: { type: "string" },
             priorityTier: { type: "string", enum: ["TIER_1", "TIER_2", "MAINTENANCE", "SOMEDAY"] },
           },
           required: ["title"],
@@ -215,7 +209,7 @@ export const AGENT_TOOL_DECLARATIONS: LLMToolDeclaration[] = [
           properties: {
             name: { type: "string" },
             description: { type: "string" },
-            deadline: { type: ["string", "null"] },
+            deadline: { type: "string" },
           },
           required: ["name"],
         },
@@ -225,7 +219,7 @@ export const AGENT_TOOL_DECLARATIONS: LLMToolDeclaration[] = [
             type: "object",
             properties: {
               title: { type: "string" },
-              targetDate: { type: ["string", "null"] },
+              targetDate: { type: "string" },
               completionCriteria: { type: "string" },
             },
             required: ["title"],
@@ -238,7 +232,7 @@ export const AGENT_TOOL_DECLARATIONS: LLMToolDeclaration[] = [
             properties: {
               label: { type: "string" },
               valueType: { type: "string", enum: ["NUMBER", "BOOLEAN", "TEXT"] },
-              unit: { type: ["string", "null"] },
+              unit: { type: "string" },
               targetValue: { type: ["number", "boolean", "string", "null"] },
             },
             required: ["label", "valueType"],
@@ -251,9 +245,9 @@ export const AGENT_TOOL_DECLARATIONS: LLMToolDeclaration[] = [
             properties: {
               title: { type: "string" },
               priority: { type: "string", enum: ["LOW", "MEDIUM", "HIGH", "URGENT"] },
-              dueDate: { type: ["string", "null"] },
+              dueDate: { type: "string" },
               estimatedDurationMinutes: { type: "number" },
-              recurrenceRule: { type: ["string", "null"] },
+              recurrenceRule: { type: "string" },
             },
             required: ["title"],
           },
@@ -264,14 +258,14 @@ export const AGENT_TOOL_DECLARATIONS: LLMToolDeclaration[] = [
   },
   {
     name: "create_entity",
-    description: "Create a single goal, project, milestone, action, or measurement.",
+    description: "Create a goal, project, milestone, action, or measurement.",
     parametersJsonSchema: {
       type: "object",
       properties: {
         entityType: { type: "string", enum: ["goal", "project", "milestone", "action", "measurement"] },
         data: {
           type: "object",
-          description: "Fields for the entity (title/name, description, goalId, projectId, priority, dueDate, targetDate, estimatedDurationMinutes, valueType, unit, targetValue, etc.).",
+          description: "title/name, goalId, projectId, priority, dueDate, targetDate, estimatedDurationMinutes, valueType, unit, targetValue.",
         },
       },
       required: ["entityType", "data"],
@@ -279,7 +273,7 @@ export const AGENT_TOOL_DECLARATIONS: LLMToolDeclaration[] = [
   },
   {
     name: "update_entity",
-    description: "Partially patch an existing goal, project, milestone, action, or measurement by ID.",
+    description: "Patch an existing goal, project, milestone, action, or measurement by ID.",
     parametersJsonSchema: {
       type: "object",
       properties: {
@@ -292,7 +286,7 @@ export const AGENT_TOOL_DECLARATIONS: LLMToolDeclaration[] = [
   },
   {
     name: "delete_entity",
-    description: "Archive or soft-delete a goal, project, milestone, action, or measurement by ID. Always triggers confirmation.",
+    description: "Archive/soft-delete an entity by ID (requires confirmation).",
     parametersJsonSchema: {
       type: "object",
       properties: {
@@ -305,7 +299,7 @@ export const AGENT_TOOL_DECLARATIONS: LLMToolDeclaration[] = [
   },
   {
     name: "complete_action",
-    description: "Mark an existing action as COMPLETED.",
+    description: "Mark an action as COMPLETED.",
     parametersJsonSchema: {
       type: "object",
       properties: {
@@ -317,7 +311,7 @@ export const AGENT_TOOL_DECLARATIONS: LLMToolDeclaration[] = [
   },
   {
     name: "reopen_action",
-    description: "Reopen a completed/cancelled action back to TODO.",
+    description: "Reopen a completed/cancelled action to TODO.",
     parametersJsonSchema: {
       type: "object",
       properties: { actionId: { type: "string" } },
@@ -326,12 +320,12 @@ export const AGENT_TOOL_DECLARATIONS: LLMToolDeclaration[] = [
   },
   {
     name: "schedule_action",
-    description: "Create a calendar schedule block for an EXISTING action ID.",
+    description: "Schedule an existing action on date (YYYY-MM-DD).",
     parametersJsonSchema: {
       type: "object",
       properties: {
         actionId: { type: "string" },
-        date: { type: "string", description: "YYYY-MM-DD" },
+        date: { type: "string" },
         startHour: { type: "number" },
         startMinute: { type: "number" },
         durationMinutes: { type: "number" },
@@ -341,14 +335,14 @@ export const AGENT_TOOL_DECLARATIONS: LLMToolDeclaration[] = [
   },
   {
     name: "create_scheduled_event",
-    description: "Create a brand-new action AND schedule it at a specific date/time.",
+    description: "Create a new action and schedule it on date (YYYY-MM-DD).",
     parametersJsonSchema: {
       type: "object",
       properties: {
         title: { type: "string" },
         description: { type: "string" },
         priority: { type: "string", enum: ["LOW", "MEDIUM", "HIGH", "URGENT"] },
-        date: { type: "string", description: "YYYY-MM-DD" },
+        date: { type: "string" },
         startHour: { type: "number" },
         startMinute: { type: "number" },
         durationMinutes: { type: "number" },
@@ -358,12 +352,12 @@ export const AGENT_TOOL_DECLARATIONS: LLMToolDeclaration[] = [
   },
   {
     name: "move_schedule",
-    description: "Move an existing schedule block to a new date/time.",
+    description: "Move an existing schedule block to toDate (YYYY-MM-DD).",
     parametersJsonSchema: {
       type: "object",
       properties: {
         scheduleId: { type: "string" },
-        toDate: { type: "string", description: "YYYY-MM-DD" },
+        toDate: { type: "string" },
         toStartHour: { type: "number" },
         toStartMinute: { type: "number" },
         durationMinutes: { type: "number" },
@@ -373,7 +367,7 @@ export const AGENT_TOOL_DECLARATIONS: LLMToolDeclaration[] = [
   },
   {
     name: "remove_schedule",
-    description: "Remove a calendar schedule block without deleting the underlying action.",
+    description: "Remove a schedule block without deleting its action.",
     parametersJsonSchema: {
       type: "object",
       properties: { scheduleId: { type: "string" } },
@@ -382,19 +376,19 @@ export const AGENT_TOOL_DECLARATIONS: LLMToolDeclaration[] = [
   },
   {
     name: "shift_due_date",
-    description: "Change the dueDate/scheduledDate of an existing action.",
+    description: "Change dueDate/scheduledDate of an existing action to toDate (YYYY-MM-DD).",
     parametersJsonSchema: {
       type: "object",
       properties: {
         actionId: { type: "string" },
-        toDate: { type: "string", description: "YYYY-MM-DD" },
+        toDate: { type: "string" },
       },
       required: ["actionId", "toDate"],
     },
   },
   {
     name: "bulk_reschedule",
-    description: "Move multiple schedules or shift multiple due dates in one batch (e.g., handling a disruption or moving today's work).",
+    description: "Move multiple schedules or shift multiple due dates in one batch.",
     parametersJsonSchema: {
       type: "object",
       properties: {
@@ -429,7 +423,7 @@ export const AGENT_TOOL_DECLARATIONS: LLMToolDeclaration[] = [
   },
   {
     name: "split_action",
-    description: "Split a large or overloaded action into smaller 30-60 minute child actions under the same Goal/Project.",
+    description: "Split a large action into smaller 30-60m child actions.",
     parametersJsonSchema: {
       type: "object",
       properties: {
@@ -441,7 +435,7 @@ export const AGENT_TOOL_DECLARATIONS: LLMToolDeclaration[] = [
             properties: {
               title: { type: "string" },
               estimatedDurationMinutes: { type: "number" },
-              dueDate: { type: ["string", "null"] },
+              dueDate: { type: "string" },
               priority: { type: "string", enum: ["LOW", "MEDIUM", "HIGH", "URGENT"] },
             },
             required: ["title", "estimatedDurationMinutes"],
@@ -454,8 +448,7 @@ export const AGENT_TOOL_DECLARATIONS: LLMToolDeclaration[] = [
   },
   {
     name: "save_thinking_record",
-    description:
-      "Save durable personal context, analysis/option comparison, or user decision with revisit triggers into FLOW-UP's Thinking Memory layer.",
+    description: "Save durable user context, analysis, or decision with revisit conditions.",
     parametersJsonSchema: {
       type: "object",
       properties: {
@@ -464,8 +457,8 @@ export const AGENT_TOOL_DECLARATIONS: LLMToolDeclaration[] = [
         summary: { type: "string" },
         impactLevel: { type: "string", enum: ["SOFT", "COMMITTED"] },
         revisitConditions: { type: "array", items: { type: "string" } },
-        revisitAfterDate: { type: ["string", "null"] },
-        supersedesRecordId: { type: ["string", "null"] },
+        revisitAfterDate: { type: "string" },
+        supersedesRecordId: { type: "string" },
         linkedEntityIds: {
           type: "array",
           items: {
@@ -485,7 +478,7 @@ export const AGENT_TOOL_DECLARATIONS: LLMToolDeclaration[] = [
   },
   {
     name: "record_capacity_feedback",
-    description: "Record user's direct feedback on workload/energy (OVERLOADED, BALANCED, UNDERLOADED) to calibrate capacity.",
+    description: "Record user workload feedback (OVERLOADED, BALANCED, UNDERLOADED).",
     parametersJsonSchema: {
       type: "object",
       properties: {
@@ -497,8 +490,7 @@ export const AGENT_TOOL_DECLARATIONS: LLMToolDeclaration[] = [
   },
   {
     name: "ask_user",
-    description:
-      "Ask the user 1-4 concise clarification or disambiguation questions with options, a recommended choice, and a brief reason.",
+    description: "Ask 1-4 concise clarification questions with options and a recommendation.",
     parametersJsonSchema: {
       type: "object",
       properties: {
@@ -523,3 +515,47 @@ export const AGENT_TOOL_DECLARATIONS: LLMToolDeclaration[] = [
     },
   },
 ];
+
+export const ALL_TOOL_NAMES = new Set(AGENT_TOOL_DECLARATIONS.map((t) => t.name));
+
+const ROUTE_TOOL_ALLOWLIST: Record<AgentRouteKind, Set<string>> = {
+  CHITCHAT_INFO: new Set(["get_workspace_overview", "get_saved_context"]),
+  EMOTIONAL_SUPPORT: new Set([
+    "get_schedule",
+    "analyze_workload",
+    "find_free_slots",
+    "record_capacity_feedback",
+    "save_thinking_record",
+  ]),
+  FAST_ACTION: new Set([
+    "search_entities",
+    "get_entity",
+    "get_schedule",
+    "find_free_slots",
+    "create_entity",
+    "update_entity",
+    "complete_action",
+    "reopen_action",
+    "schedule_action",
+    "create_scheduled_event",
+    "move_schedule",
+    "remove_schedule",
+    "shift_due_date",
+  ]),
+  PLANNER: ALL_TOOL_NAMES,
+};
+
+const ROUTE_DECLARATIONS_CACHE: Record<AgentRouteKind, LLMToolDeclaration[]> = {
+  CHITCHAT_INFO: AGENT_TOOL_DECLARATIONS.filter((t) => ROUTE_TOOL_ALLOWLIST.CHITCHAT_INFO.has(t.name)),
+  EMOTIONAL_SUPPORT: AGENT_TOOL_DECLARATIONS.filter((t) => ROUTE_TOOL_ALLOWLIST.EMOTIONAL_SUPPORT.has(t.name)),
+  FAST_ACTION: AGENT_TOOL_DECLARATIONS.filter((t) => ROUTE_TOOL_ALLOWLIST.FAST_ACTION.has(t.name)),
+  PLANNER: AGENT_TOOL_DECLARATIONS,
+};
+
+export function getToolNamesForRoute(route: AgentRouteKind): Set<string> {
+  return ROUTE_TOOL_ALLOWLIST[route];
+}
+
+export function getToolDeclarationsForRoute(route: AgentRouteKind): LLMToolDeclaration[] {
+  return ROUTE_DECLARATIONS_CACHE[route];
+}

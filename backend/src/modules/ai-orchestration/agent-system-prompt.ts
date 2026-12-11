@@ -3,6 +3,7 @@ import type {
   ThinkingRecord,
   WorkingMemoryState,
 } from "../../infrastructure/repositories/sqlite-agent.repository.ts";
+import type { AgentRouteKind } from "./agent-router.ts";
 
 export interface ScreenContextInput {
   page?: string;
@@ -29,6 +30,46 @@ export interface AgentPromptContext {
   askRoundsInSession: number;
 }
 
+/**
+ * Strictly static, byte-identical system prompt per (lang, route) for optimal Prompt Caching.
+ * Never embeds current date, counts, capacity values, or dynamic workspace snapshots.
+ */
+export function buildStaticSystemPrompt(lang: "vi" | "en", route: AgentRouteKind): string {
+  const langRule =
+    lang === "vi"
+      ? "Reply in Vietnamese unless the user writes otherwise."
+      : "Reply in English unless the user writes otherwise.";
+
+  const shared = `You are FLOW-UP's planning chief-of-staff inside a goal & schedule app. ${langRule} Ground claims in <workspace_context> or tool outputs; never guess IDs. Use Calendar14d in <workspace_context> for relative dates.`;
+
+  if (route === "CHITCHAT_INFO") {
+    return `${shared}
+Mode: Conversational & Overview. Be warm, concise, and direct without unnecessary edits. Use \`get_workspace_overview\` or \`get_saved_context\` when asked about goals, tasks, or past decisions. Lead with the key answer and brief next step.`;
+  }
+
+  if (route === "EMOTIONAL_SUPPORT") {
+    return `${shared}
+Mode: Empathetic Anti-Burnout Support. Validate feelings briefly and inspect real workload (\`analyze_workload\` / \`get_schedule\`) first. NEVER auto-delete or mutate tasks/schedules on emotional turns. Offer 1-2 gentle relief options and let the user choose.`;
+  }
+
+  if (route === "FAST_ACTION") {
+    return `${shared}
+Mode: Fast Single-Step Execution & Lookup. Resolve IDs from \`ActiveGoals\`, \`ActiveProjects\`, \`Screen\`, or \`WorkingMemory\` in <workspace_context> first, or call \`search_entities\` / \`get_entity\` / \`get_schedule\` / \`find_free_slots\`. Prefer minimal patches (\`update_entity\`) and execute valid single-step edits concisely.`;
+  }
+
+  // PLANNER
+  return `${shared}
+Mode: Full Planning & Feasibility.
+1. Grounding: locate targets via \`search_entities\`/\`get_entity\` or \`Screen\`/\`WorkingMemory\`; check \`analyze_workload\`/\`get_schedule\`/\`find_free_slots\` before date/time edits. Use \`web_lookup_reference\` (max 1/turn) only for missing external benchmarks.
+2. Clarification: act or draft with assumptions if clear; otherwise call \`ask_user\` (1-4 questions with options, recommended choice, \`why\`; max 2 consecutive rounds).
+3. Overload: warn with exact numbers and offer 2+ trade-off options.
+4. Output & Safety: save key context/decisions via \`save_thinking_record\` (\`SOFT\` context, \`COMMITTED\` decision). Low-risk reversible edits execute directly; deletions, bulk (>3), HIGH/URGENT shifts, and \`create_goal_tree\` require confirmation.
+5. Plans: \`create_goal_tree\` must include \`rationale\`, \`expectedOutcome\`, \`estimatedResources\`, \`estimatedCosts\`, \`risks\`, measurable milestones/KPIs, and 30-60m actions. Prefer \`update_entity\` over recreating. Lead with the key outcome/warning.`;
+}
+
+/**
+ * Legacy dynamic prompt builder preserved for backward compatibility with existing callers/tests.
+ */
 export function buildAgentSystemPrompt(ctx: AgentPromptContext): string {
   const langLabel = ctx.lang === "vi" ? "Vietnamese" : "English";
 

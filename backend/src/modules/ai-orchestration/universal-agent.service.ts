@@ -10,6 +10,7 @@ import type {
   AgentProposalOption,
   AgentTelemetryToolCall,
   SqliteAgentRepository,
+  ThinkingRecord,
   WorkingMemoryState,
 } from "../../infrastructure/repositories/sqlite-agent.repository.ts";
 import type { AIUsageReservation } from "./ai-orchestration.repository.ts";
@@ -18,11 +19,12 @@ import { ExecutionSignalsService } from "../planning/execution-signals.service.t
 import { findConflictFreeSlots, simulateScheduleAndWorkload, type HypotheticalScheduleChanges } from "../planning/schedule-engine.ts";
 import {
   DEFAULT_TIMEZONE,
+  addDaysISO,
   formatDateInTimezone,
   normalizeTimezone,
   timeStringInTimezone,
 } from "../planning/timezone-utils.ts";
-import { getAgentConfig } from "./agent-config.ts";
+import { getAgentConfig, type AgentModelRole } from "./agent-config.ts";
 import {
   evaluateOperationBatch,
   executeAgentOperations,
@@ -35,12 +37,14 @@ import {
   type TradeOffChoice,
   type UndoRecord,
 } from "./agent-operations.ts";
+import { routeAgentTurn, type AgentRouteKind } from "./agent-router.ts";
 import { isRecord, scoreTitleMatch, validateAskUserArgs, type AskQuestionItem } from "./agent-schema.ts";
-import { buildAgentSystemPrompt, type ScreenContextInput } from "./agent-system-prompt.ts";
-import { AGENT_TOOL_DECLARATIONS, READ_ONLY_TOOL_NAMES } from "./agent-tools.ts";
+import { buildStaticSystemPrompt, type ScreenContextInput } from "./agent-system-prompt.ts";
+import { getToolDeclarationsForRoute, getToolNamesForRoute, READ_ONLY_TOOL_NAMES } from "./agent-tools.ts";
+import { buildTurnContextBlock } from "./context-builder.ts";
 import {
+  AgentModelRegistry,
   LLMProviderError,
-  createConfiguredLLMClient,
   type GroundedCitation,
   type LLMConversationMessage,
   type LLMJsonClient,
@@ -119,18 +123,42 @@ interface WorkspaceReality {
   milestones: Milestone[];
   actions: Action[];
   schedules: ScheduleEntry[];
+  scheduleWindow: { startDate: string; endDate: string };
+}
+
+const TERMINAL_SUMMARY_TOOLS = new Set([
+  "create_goal_tree",
+  "delete_entity",
+  "split_action",
+  "save_thinking_record",
+  "record_capacity_feedback",
+]);
+
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => stableStringify(item)).join(",")}]`;
+  }
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify(obj[k])}`).join(",")}}`;
 }
 
 async function loadWorkspaceReality(
   container: ApplicationContainer,
   user: AuthenticatedUserContext,
+  today: string,
 ): Promise<WorkspaceReality> {
+  const startDate = addDaysISO(today, -7);
+  const endDate = addDaysISO(today, 60);
   const [goalsRes, projectsRes, milestonesRes, actionsRes, schedules] = await Promise.all([
     container.goalService.listGoals(user),
     container.workspaceService.listProjects(user),
     container.milestoneService.listMilestonesByWorkspace(user),
     container.actionService.listActions(user, {}),
-    container.planningService.getSchedulesByDateRange(user, { startDate: "0001-01-01", endDate: "9999-12-31" }),
+    container.planningService.getSchedulesByDateRange(user, { startDate, endDate }),
   ]);
 
   return {
@@ -139,6 +167,7 @@ async function loadWorkspaceReality(
     milestones: milestonesRes.success ? milestonesRes.data : [],
     actions: actionsRes.success ? actionsRes.data.filter((a) => !a.archivedAt && a.status !== "CANCELLED") : [],
     schedules,
+    scheduleWindow: { startDate, endDate },
   };
 }
 
@@ -168,6 +197,7 @@ export class UniversalAgentService {
   private readonly capacityEngine: AdaptiveCapacityEngine;
   private readonly memoryService: ThinkingMemoryService;
   private readonly telemetryService: AgentTelemetryService;
+  private readonly modelRegistry = new AgentModelRegistry();
 
   constructor(
     private readonly container: ApplicationContainer,
@@ -183,7 +213,7 @@ export class UniversalAgentService {
   async handleTurn(
     user: AuthenticatedUserContext,
     input: AgentChatTurnInput,
-    llmClient: LLMJsonClient = createConfiguredLLMClient(),
+    llmClient?: LLMJsonClient,
   ): Promise<AgentChatResponse> {
     const turnStartedAt = Date.now();
     const cfg = getAgentConfig();
@@ -213,7 +243,31 @@ export class UniversalAgentService {
       input.message.slice(0, 60),
     );
 
-    let modelUsed = llmClient.config.model || cfg.primaryModel;
+    const hasAnswers = Boolean(input.answers && Object.keys(input.answers).length > 0);
+    const userText = hasAnswers
+      ? `${input.originalPrompt ? `[Original request: ${input.originalPrompt}]\n` : ""}User answers:\n${Object.entries(
+          input.answers!,
+        )
+          .map(([k, v]) => `- ${k}: ${v}`)
+          .join("\n")}`
+      : input.message.trim();
+
+    const routeDecision = routeAgentTurn({
+      message: userText,
+      hasAnswers,
+      intentHint: input.intentHint,
+      hasHistory: Boolean(input.sessionId || (Array.isArray(input.history) && input.history.length > 0)),
+      screenContext: input.screenContext,
+    });
+
+    let activeRoute: AgentRouteKind = routeDecision.route;
+    let activeRole: AgentModelRole = routeDecision.modelRole;
+    let escalated = false;
+    let activeClient: LLMJsonClient = llmClient ?? this.modelRegistry.getClient(activeRole);
+    let activeRoleSpec = cfg.roles[activeRole];
+
+    let modelUsed = activeClient.config.model || activeRoleSpec.model;
+    let activeThinkingBudget = activeClient.config.thinkingBudget ?? activeRoleSpec.thinkingBudget;
     let inputTokens = 0;
     let outputTokens = 0;
     let cachedTokens = 0;
@@ -228,9 +282,9 @@ export class UniversalAgentService {
         userId: user.userId,
         workspaceId: user.workspaceId!,
         receiptId: res.receiptId ?? null,
-        route: "PLANNER",
+        route: activeRoute,
         model: modelUsed,
-        thinkingBudget: llmClient.config.thinkingBudget ?? cfg.thinkingBudget,
+        thinkingBudget: activeThinkingBudget,
         ttftMs: null,
         totalLatencyMs: Date.now() - turnStartedAt,
         inputTokens,
@@ -239,18 +293,11 @@ export class UniversalAgentService {
         stepCount,
         toolCalls: toolCallsLog,
         toolValid,
-        escalated: false,
+        escalated,
         status: statusOverride ?? res.status,
       });
       return res;
     };
-
-    const userText =
-      input.answers && Object.keys(input.answers).length > 0
-        ? `${input.originalPrompt ? `[Original request: ${input.originalPrompt}]\n` : ""}User answers:\n${Object.entries(input.answers)
-            .map(([k, v]) => `- ${k}: ${v}`)
-            .join("\n")}`
-        : input.message.trim();
 
     if (!userText) {
       return finishTurn({
@@ -272,7 +319,7 @@ export class UniversalAgentService {
       }, "RATE_LIMITED");
     }
 
-    if (!llmClient.isConfigured() || typeof llmClient.chatWithTools !== "function") {
+    if (!activeClient.isConfigured() || typeof activeClient.chatWithTools !== "function") {
       return finishTurn({
         status: "INFO",
         intent: "UNIVERSAL",
@@ -284,22 +331,7 @@ export class UniversalAgentService {
       }, "UNCONFIGURED");
     }
 
-    // Load real workspace + calibrated capacity + memory + conversation history
-    const reality = await loadWorkspaceReality(this.container, user);
-    const capacity = await this.capacityEngine.calibrate({
-      userId: user.userId,
-      workspaceId: user.workspaceId,
-      actions: reality.actions,
-      milestones: reality.milestones,
-      lang,
-      persist: true,
-    });
-    const relevantMemory = this.memoryService.searchRelevantContext(user, {
-      query: userText,
-      today,
-      limit: 6,
-    });
-
+    // Load conversation history (lightweight SQLite read)
     const dbHistory = this.agentRepo.listMessages(session.id, cfg.maxHistoryMessages);
     const mergedHistory: LLMConversationMessage[] = [];
     if (dbHistory.length > 0) {
@@ -329,54 +361,148 @@ export class UniversalAgentService {
       }
     }
 
-    // Persist incoming user message
+    // Persist incoming raw user message (never persist <workspace_context>)
     this.agentRepo.appendMessage(session.id, "user", userText);
 
-    const overdueActions = reality.actions.filter((a) => a.dueDate !== null && a.dueDate < today && a.status !== "COMPLETED");
-    const systemPrompt = buildAgentSystemPrompt({
-      lang,
-      today,
-      timezone: timeZone,
-      screenContext: input.screenContext,
-      capacity,
-      workingMemory: session.workingMemory,
-      relevantMemory,
-      workspaceCounts: {
-        goals: reality.goals.length,
-        projects: reality.projects.length,
-        openActions: reality.actions.filter((a) => a.status !== "COMPLETED").length,
-        overdueActions: overdueActions.length,
-        schedulesUpcoming: reality.schedules.length,
-      },
-      askRoundsInSession,
-    });
+    // Lazy workspace/capacity loader: skipped on CHITCHAT_INFO unless needed by tool or escalation
+    const wsState: {
+      reality: WorkspaceReality | null;
+      capacity: CalibratedCapacitySnapshot | null;
+    } = { reality: null, capacity: null };
+    let relevantMemory: ThinkingRecord[] = [];
+    let actionMap = new Map<string, Action>();
+    let scheduleMap = new Map<string, ScheduleEntry>();
+    let goalMap = new Map<string, Goal>();
+    let projectMap = new Map<string, Project>();
+    let milestoneMap = new Map<string, Milestone>();
 
-    const conversation: LLMConversationMessage[] = [...mergedHistory, { role: "user", text: userText }];
-    const actionMap = new Map(reality.actions.map((a) => [a.id, a]));
-    const scheduleMap = new Map(reality.schedules.map((s) => [s.id, s]));
-    const goalMap = new Map(reality.goals.map((g) => [g.id, g]));
-    const projectMap = new Map(reality.projects.map((p) => [p.id, p]));
-    const milestoneMap = new Map(reality.milestones.map((m) => [m.id, m]));
+    const ensureWorkspaceLoaded = async (): Promise<{
+      reality: WorkspaceReality;
+      capacity: CalibratedCapacitySnapshot;
+    }> => {
+      if (wsState.reality && wsState.capacity) {
+        return { reality: wsState.reality, capacity: wsState.capacity };
+      }
+      const loadedReality = await loadWorkspaceReality(this.container, user, today);
+      const loadedCapacity = await this.capacityEngine.calibrate({
+        userId: user.userId,
+        workspaceId: user.workspaceId!,
+        actions: loadedReality.actions,
+        milestones: loadedReality.milestones,
+        lang,
+        persist: true,
+      });
+      wsState.reality = loadedReality;
+      wsState.capacity = loadedCapacity;
+      relevantMemory = this.memoryService.searchRelevantContext(user, {
+        query: userText,
+        today,
+        limit: 6,
+      });
+      actionMap = new Map(loadedReality.actions.map((a) => [a.id, a]));
+      scheduleMap = new Map(loadedReality.schedules.map((s) => [s.id, s]));
+      goalMap = new Map(loadedReality.goals.map((g) => [g.id, g]));
+      projectMap = new Map(loadedReality.projects.map((p) => [p.id, p]));
+      milestoneMap = new Map(loadedReality.milestones.map((m) => [m.id, m]));
+      return { reality: loadedReality, capacity: loadedCapacity };
+    };
+
+    if (activeRoute !== "CHITCHAT_INFO") {
+      await ensureWorkspaceLoaded();
+    }
+
+    const buildCapacitySummary = (): AgentChatResponse["capacitySummary"] | undefined =>
+      wsState.capacity
+        ? {
+            dailyCapacityMinutes: wsState.capacity.dailyCapacityMinutes,
+            fatigueSignal: wsState.capacity.fatigueSignal,
+            reasons: wsState.capacity.calibrationReasons,
+          }
+        : undefined;
+
+    const turnContextBlock =
+      activeRoute === "CHITCHAT_INFO" || !wsState.reality || !wsState.capacity
+        ? buildTurnContextBlock({
+            lang,
+            today,
+            timezone: timeZone,
+            minimal: true,
+            screenContext: input.screenContext,
+          })
+        : buildTurnContextBlock({
+            lang,
+            today,
+            timezone: timeZone,
+            screenContext: input.screenContext,
+            capacity: wsState.capacity,
+            workingMemory: session.workingMemory,
+            relevantMemory,
+            goals: wsState.reality.goals,
+            projects: wsState.reality.projects,
+            actions: wsState.reality.actions,
+            workspaceCounts: {
+              goals: wsState.reality.goals.length,
+              projects: wsState.reality.projects.length,
+              openActions: wsState.reality.actions.filter((a) => a.status !== "COMPLETED").length,
+              overdueActions: wsState.reality.actions.filter(
+                (a) => a.dueDate !== null && a.dueDate < today && a.status !== "COMPLETED",
+              ).length,
+              schedulesUpcoming: wsState.reality.schedules.length,
+            },
+            askRoundsInSession,
+          });
+
+    let activeSystemPrompt = buildStaticSystemPrompt(lang, activeRoute);
+    let activeTools = getToolDeclarationsForRoute(activeRoute);
+    let allowedToolNames = getToolNamesForRoute(activeRoute);
+
+    const escalateToPlanner = async (): Promise<void> => {
+      if (activeRoute === "PLANNER" && escalated) return;
+      activeRoute = "PLANNER";
+      activeRole = "planner";
+      escalated = true;
+      activeRoleSpec = cfg.roles.planner;
+      activeTools = getToolDeclarationsForRoute("PLANNER");
+      allowedToolNames = getToolNamesForRoute("PLANNER");
+      activeSystemPrompt = buildStaticSystemPrompt(lang, "PLANNER");
+      if (!llmClient) {
+        activeClient = this.modelRegistry.getClient("planner");
+        modelUsed = activeClient.config.model || activeRoleSpec.model;
+        activeThinkingBudget = activeClient.config.thinkingBudget ?? activeRoleSpec.thinkingBudget;
+      }
+      await ensureWorkspaceLoaded();
+    };
+
+    const conversation: LLMConversationMessage[] = [
+      ...mergedHistory,
+      { role: "user", text: `${turnContextBlock}\n\n${userText}` },
+    ];
 
     const stagedOps: AgentOperation[] = [];
     const collectedCitations: GroundedCitation[] = [];
     const loopAssumptions: string[] = [];
+    const readToolCache = new Map<string, Record<string, unknown>>();
+    const readInFlight = new Map<string, Promise<Record<string, unknown>>>();
     let askQuestionsPayload: { reply?: string; questions: AskQuestionItem[] } | null = null;
     let finalAssistantText = "";
     let repairCount = 0;
     let webLookupCount = 0;
+    let summaryOnlyNextTurn = false;
+    let preflightEval:
+      | { opCount: number; result: Awaited<ReturnType<typeof evaluateOperationBatch>> }
+      | null = null;
 
     for (let turn = 0; turn < cfg.maxAgentTurns; turn++) {
       const t0 = Date.now();
       stepCount++;
       let llmTurn;
       try {
-        llmTurn = await llmClient.chatWithTools({
-          systemPrompt,
+        llmTurn = await activeClient.chatWithTools!({
+          systemPrompt: activeSystemPrompt,
           messages: conversation,
-          tools: AGENT_TOOL_DECLARATIONS,
-          maxOutputTokens: cfg.maxOutputTokens,
-          thinkingBudget: cfg.thinkingBudget,
+          tools: summaryOnlyNextTurn ? [] : activeTools,
+          maxOutputTokens: activeRoleSpec.maxOutputTokens,
+          thinkingBudget: activeThinkingBudget,
         });
       } catch (err) {
         const classified =
@@ -410,6 +536,7 @@ export class UniversalAgentService {
           JSON.stringify({
             requestId,
             turn,
+            route: activeRoute,
             model: llmTurn.modelUsed,
             latencyMs: Date.now() - t0,
             toolCalls: llmTurn.toolCalls.map((c) => c.name),
@@ -422,6 +549,7 @@ export class UniversalAgentService {
         finalAssistantText = llmTurn.text?.trim() || "";
         break;
       }
+      summaryOnlyNextTurn = false;
 
       conversation.push({
         role: "assistant",
@@ -430,61 +558,141 @@ export class UniversalAgentService {
         rawParts: llmTurn.rawParts,
       });
 
-      const toolResults: Array<{ id: string; name: string; response: Record<string, unknown> }> = [];
+      // Auto-escalate if current non-PLANNER route calls an out-of-subset tool or a complex multi-tool batch
+      if (activeRoute !== "PLANNER") {
+        const hasOutOfSubsetTool = llmTurn.toolCalls.some((tc) => !allowedToolNames.has(tc.name));
+        const isComplexBatch = activeRoute === "FAST_ACTION" && llmTurn.toolCalls.length > 2;
+        if (hasOutOfSubsetTool || isComplexBatch) {
+          await escalateToPlanner();
+        }
+      }
+
+      // Ensure workspace reality is loaded if any tool needs it (non-get_saved_context, non-ask_user)
+      const needsWorkspaceForTools = llmTurn.toolCalls.some(
+        (tc) => tc.name !== "ask_user" && tc.name !== "get_saved_context",
+      );
+      if (needsWorkspaceForTools) {
+        await ensureWorkspaceLoaded();
+      }
+
+      const orderedResults: Array<{ id: string; name: string; response: Record<string, unknown> } | null> =
+        new Array(llmTurn.toolCalls.length).fill(null);
+      const orderedLogs: Array<AgentTelemetryToolCall | null> = new Array(llmTurn.toolCalls.length).fill(null);
+
       let stopLoopForAsk = false;
       let hitUnrecoverableRepair = false;
+      let hasReadToolInTurn = false;
+      let hasWriteErrorInTurn = false;
 
-      for (const tc of llmTurn.toolCalls) {
+      // Prepare parallel read tool invocations while keeping exact order
+      const readTasks: Array<Promise<void>> = [];
+
+      for (let i = 0; i < llmTurn.toolCalls.length; i++) {
+        const tc = llmTurn.toolCalls[i];
+
         if (tc.name === "ask_user") {
           const tcStart = Date.now();
           const parsedAsk = validateAskUserArgs(tc.args);
           if (!parsedAsk.valid) {
             repairCount++;
             toolValid = false;
-            toolCallsLog.push({ name: tc.name, durationMs: Date.now() - tcStart, cached: false, ok: false });
-            toolResults.push({
+            hasWriteErrorInTurn = true;
+            orderedLogs[i] = { name: tc.name, durationMs: Date.now() - tcStart, cached: false, ok: false };
+            orderedResults[i] = {
               id: tc.id,
               name: tc.name,
               response: { error: `Invalid ask_user arguments: ${parsedAsk.errors.join("; ")}` },
-            });
+            };
             if (repairCount > cfg.maxRepairAttempts) hitUnrecoverableRepair = true;
             continue;
           }
-          toolCallsLog.push({ name: tc.name, durationMs: Date.now() - tcStart, cached: false, ok: true });
+          orderedLogs[i] = { name: tc.name, durationMs: Date.now() - tcStart, cached: false, ok: true };
           askQuestionsPayload = parsedAsk.value;
           stopLoopForAsk = true;
-          toolResults.push({ id: tc.id, name: tc.name, response: { handedToUser: true } });
+          orderedResults[i] = { id: tc.id, name: tc.name, response: { handedToUser: true } };
           continue;
         }
 
         if (READ_ONLY_TOOL_NAMES.has(tc.name)) {
-          const tcStart = Date.now();
-          const readResult = await this.executeReadTool(tc.name, tc.args, {
-            user,
-            reality,
-            capacity,
-            today,
-            timeZone,
-            lang,
-            actionMap,
-            goalMap,
-            projectMap,
-            milestoneMap,
-            llmClient,
-            webLookupCount,
-            onWebLookup: (citations) => {
+          hasReadToolInTurn = true;
+          const cacheKey = `${tc.name}:${stableStringify(tc.args)}`;
+          const cached = readToolCache.get(cacheKey);
+          if (cached) {
+            const readOk = !(typeof cached.error === "string" && cached.error.length > 0);
+            orderedLogs[i] = { name: tc.name, durationMs: 0, cached: true, ok: readOk };
+            orderedResults[i] = { id: tc.id, name: tc.name, response: cached };
+            continue;
+          }
+
+          // Reserve web_lookup single-hop slot synchronously before parallel await
+          let webLookupBlocked = false;
+          if (tc.name === "web_lookup_reference") {
+            if (webLookupCount >= 1) {
+              webLookupBlocked = true;
+            } else {
               webLookupCount++;
-              collectedCitations.push(...citations);
-            },
-            onAssumption: (msg) => loopAssumptions.push(msg),
-          });
-          const readOk = !(typeof readResult.error === "string" && readResult.error.length > 0);
-          toolCallsLog.push({ name: tc.name, durationMs: Date.now() - tcStart, cached: false, ok: readOk });
-          toolResults.push({ id: tc.id, name: tc.name, response: readResult });
+            }
+          }
+
+          const task = (async () => {
+            const tcStart = Date.now();
+            if (webLookupBlocked) {
+              const blockedRes = {
+                available: false,
+                reason:
+                  "SINGLE_HOP_LIMIT_REACHED: Web lookup is capped at 1 call per turn. Use gathered context and state clear assumptions instead.",
+              };
+              orderedLogs[i] = { name: tc.name, durationMs: Date.now() - tcStart, cached: false, ok: true };
+              orderedResults[i] = { id: tc.id, name: tc.name, response: blockedRes };
+              return;
+            }
+
+            let inFlight = readInFlight.get(cacheKey);
+            let wasCoalesced = Boolean(inFlight);
+            if (!inFlight) {
+              inFlight = this.executeReadTool(tc.name, tc.args, {
+                user,
+                reality: wsState.reality,
+                capacity: wsState.capacity,
+                today,
+                timeZone,
+                lang,
+                actionMap,
+                goalMap,
+                projectMap,
+                milestoneMap,
+                llmClient: activeClient,
+                onCitations: (citations) => collectedCitations.push(...citations),
+                onAssumption: (msg) => loopAssumptions.push(msg),
+              }).then((res) => {
+                const ok = !(typeof res.error === "string" && res.error.length > 0);
+                if (ok && tc.name !== "web_lookup_reference") {
+                  readToolCache.set(cacheKey, res);
+                }
+                readInFlight.delete(cacheKey);
+                return res;
+              }, (err) => {
+                readInFlight.delete(cacheKey);
+                throw err;
+              });
+              readInFlight.set(cacheKey, inFlight);
+            }
+
+            const readResult = await inFlight;
+            const readOk = !(typeof readResult.error === "string" && readResult.error.length > 0);
+            orderedLogs[i] = {
+              name: tc.name,
+              durationMs: wasCoalesced ? 0 : Date.now() - tcStart,
+              cached: wasCoalesced,
+              ok: readOk,
+            };
+            orderedResults[i] = { id: tc.id, name: tc.name, response: readResult };
+          })();
+          readTasks.push(task);
           continue;
         }
 
-        // Write tool → convert & validate strictly; feed errors back into repair loop
+        // Write tool -> convert & validate strictly; feed errors back into repair loop
         const tcStart = Date.now();
         const converted = toolCallToOperations(tc.name, tc.args, {
           timeZone,
@@ -495,23 +703,24 @@ export class UniversalAgentService {
         if (!converted.valid) {
           repairCount++;
           toolValid = false;
-          toolCallsLog.push({ name: tc.name, durationMs: Date.now() - tcStart, cached: false, ok: false });
-          toolResults.push({
+          hasWriteErrorInTurn = true;
+          orderedLogs[i] = { name: tc.name, durationMs: Date.now() - tcStart, cached: false, ok: false };
+          orderedResults[i] = {
             id: tc.id,
             name: tc.name,
             response: {
               error: `Schema validation failed (repair attempt ${repairCount}/${cfg.maxRepairAttempts}): ${converted.errors.join("; ")}`,
             },
-          });
+          };
           if (repairCount > cfg.maxRepairAttempts) {
             hitUnrecoverableRepair = true;
           }
           continue;
         }
 
-        toolCallsLog.push({ name: tc.name, durationMs: Date.now() - tcStart, cached: false, ok: true });
+        orderedLogs[i] = { name: tc.name, durationMs: Date.now() - tcStart, cached: false, ok: true };
         stagedOps.push(...converted.operations);
-        toolResults.push({
+        orderedResults[i] = {
           id: tc.id,
           name: tc.name,
           response: {
@@ -519,7 +728,18 @@ export class UniversalAgentService {
             operationCount: converted.operations.length,
             note: "Operations staged for server-side safety evaluation and execution/confirmation.",
           },
-        });
+        };
+      }
+
+      if (readTasks.length > 0) {
+        await Promise.all(readTasks);
+      }
+
+      const toolResults = orderedResults.filter(
+        (r): r is { id: string; name: string; response: Record<string, unknown> } => r !== null,
+      );
+      for (const log of orderedLogs) {
+        if (log) toolCallsLog.push(log);
       }
 
       conversation.push({ role: "tool", results: toolResults });
@@ -538,8 +758,67 @@ export class UniversalAgentService {
         }, "REPAIR_EXHAUSTED");
       }
 
+      if (hasWriteErrorInTurn && activeRoute !== "PLANNER") {
+        await escalateToPlanner();
+      }
+
       if (stopLoopForAsk) {
         break;
+      }
+
+      // Single-Turn Fast Write on FAST_ACTION: avoid extra Turn 1 LLM confirmation call on valid LOW-risk writes
+      const hadOnlyValidWrites =
+        !hasReadToolInTurn && !hasWriteErrorInTurn && stagedOps.length > 0;
+      if (activeRoute === "FAST_ACTION" && !escalated && hadOnlyValidWrites) {
+        const { reality: loadedReality, capacity: loadedCap } = await ensureWorkspaceLoaded();
+        const evalResult = await evaluateOperationBatch(this.container, user, stagedOps, {
+          today,
+          timeZone,
+          lang,
+          capacity: loadedCap,
+          actions: loadedReality.actions,
+          schedules: loadedReality.schedules,
+          goals: loadedReality.goals,
+          projects: loadedReality.projects,
+          milestones: loadedReality.milestones,
+        });
+
+        if (!evalResult.valid) {
+          preflightEval = { opCount: stagedOps.length, result: evalResult };
+          break;
+        }
+
+        if (
+          !evalResult.requiresConfirmation &&
+          evalResult.riskLevel === "LOW" &&
+          evalResult.warnings.length === 0
+        ) {
+          preflightEval = { opCount: stagedOps.length, result: evalResult };
+          if (llmTurn.text?.trim()) {
+            finalAssistantText = llmTurn.text.trim();
+          }
+          break;
+        }
+
+        // Needs confirmation / overload / conflict -> auto-escalate to PLANNER in the same turn
+        await escalateToPlanner();
+        if (toolResults.length > 0) {
+          toolResults[toolResults.length - 1].response = {
+            ...toolResults[toolResults.length - 1].response,
+            requiresConfirmation: true,
+            warnings: evalResult.warnings,
+            reasons: evalResult.reasons,
+          };
+        }
+      }
+
+      if (
+        !hasReadToolInTurn &&
+        !hasWriteErrorInTurn &&
+        llmTurn.toolCalls.length > 0 &&
+        llmTurn.toolCalls.every((tc) => TERMINAL_SUMMARY_TOOLS.has(tc.name))
+      ) {
+        summaryOnlyNextTurn = true;
       }
     }
 
@@ -558,29 +837,29 @@ export class UniversalAgentService {
           originalPrompt: input.originalPrompt || input.message,
           intent: input.intentHint ?? "GOAL_PLAN",
         },
-        capacitySummary: {
-          dailyCapacityMinutes: capacity.dailyCapacityMinutes,
-          fatigueSignal: capacity.fatigueSignal,
-          reasons: capacity.calibrationReasons,
-        },
+        capacitySummary: buildCapacitySummary(),
       };
       this.agentRepo.appendMessage(session.id, "assistant", reply, res);
       return finishTurn(res, "ASK_QUESTIONS");
     }
 
-    // Case B: Write operations staged → deterministic server-side evaluation
+    // Case B: Write operations staged -> deterministic server-side evaluation
     if (stagedOps.length > 0) {
-      const evalResult = await evaluateOperationBatch(this.container, user, stagedOps, {
-        today,
-        timeZone,
-        lang,
-        capacity,
-        actions: reality.actions,
-        schedules: reality.schedules,
-        goals: reality.goals,
-        projects: reality.projects,
-        milestones: reality.milestones,
-      });
+      const { reality: loadedReality, capacity: loadedCap } = await ensureWorkspaceLoaded();
+      const evalResult =
+        preflightEval && preflightEval.opCount === stagedOps.length
+          ? preflightEval.result
+          : await evaluateOperationBatch(this.container, user, stagedOps, {
+              today,
+              timeZone,
+              lang,
+              capacity: loadedCap,
+              actions: loadedReality.actions,
+              schedules: loadedReality.schedules,
+              goals: loadedReality.goals,
+              projects: loadedReality.projects,
+              milestones: loadedReality.milestones,
+            });
 
       if (!evalResult.valid) {
         toolValid = false;
@@ -675,11 +954,7 @@ export class UniversalAgentService {
           warnings: evalResult.warnings.length ? evalResult.warnings : undefined,
           assumptions: loopAssumptions.length ? loopAssumptions : undefined,
           citations: collectedCitations.length ? collectedCitations : undefined,
-          capacitySummary: {
-            dailyCapacityMinutes: capacity.dailyCapacityMinutes,
-            fatigueSignal: capacity.fatigueSignal,
-            reasons: capacity.calibrationReasons,
-          },
+          capacitySummary: buildCapacitySummary(),
           confirmation: {
             riskLevel: evalResult.riskLevel === "HIGH" ? "HIGH" : "MODERATE",
             reason: evalResult.reasons.join(" "),
@@ -697,7 +972,7 @@ export class UniversalAgentService {
         return finishTurn(res, "NEEDS_CONFIRMATION");
       }
 
-      // LOW risk → execute immediately with persisted receipt + 1-click Undo
+      // LOW risk -> execute immediately with persisted receipt + 1-click Undo
       const executed = await executeAgentOperations(this.container, user, stagedOps, lang, {
         timeZone,
         sessionId: session.id,
@@ -729,6 +1004,13 @@ export class UniversalAgentService {
             ? `Đã thực hiện ${executed.succeededCount} mục, ${executed.failedCount} mục thất bại`
             : `Completed ${executed.succeededCount} item(s), ${executed.failedCount} failed`;
 
+      const synthesizedFastReply = (() => {
+        const labels = executed.items
+          .filter((item) => item.success)
+          .map((item) => (item.detail ? `${item.label} (${item.detail})` : item.label));
+        return labels.length > 0 ? `${partialSummary}: ${labels.join("; ")}.` : partialSummary;
+      })();
+
       const reply =
         executed.succeededCount === 0
           ? vi
@@ -736,7 +1018,7 @@ export class UniversalAgentService {
             : `No changes succeeded: ${executed.items.map((i) => i.error).filter(Boolean).join("; ")}`
           : hasFailures
             ? `${finalAssistantText ? `${finalAssistantText}\n\n` : ""}${partialSummary}.`
-            : finalAssistantText || partialSummary;
+            : finalAssistantText || synthesizedFastReply;
 
       const res: AgentChatResponse = {
         status: hasFailures ? "INFO" : "EXECUTED",
@@ -759,11 +1041,7 @@ export class UniversalAgentService {
         assumptions: loopAssumptions.length ? loopAssumptions : undefined,
         citations: collectedCitations.length ? collectedCitations : undefined,
         memoryUpdates: memoryUpdates.length ? memoryUpdates : undefined,
-        capacitySummary: {
-          dailyCapacityMinutes: capacity.dailyCapacityMinutes,
-          fatigueSignal: capacity.fatigueSignal,
-          reasons: capacity.calibrationReasons,
-        },
+        capacitySummary: buildCapacitySummary(),
       };
       this.agentRepo.appendMessage(session.id, "assistant", reply, res);
       return finishTurn(res, hasFailures ? "PARTIAL_FAILURE" : "EXECUTED");
@@ -782,11 +1060,7 @@ export class UniversalAgentService {
       reply,
       assumptions: loopAssumptions.length ? loopAssumptions : undefined,
       citations: collectedCitations.length ? collectedCitations : undefined,
-      capacitySummary: {
-        dailyCapacityMinutes: capacity.dailyCapacityMinutes,
-        fatigueSignal: capacity.fatigueSignal,
-        reasons: capacity.calibrationReasons,
-      },
+      capacitySummary: buildCapacitySummary(),
     };
     this.agentRepo.appendMessage(session.id, "assistant", reply, res);
     return finishTurn(res, "INFO");
@@ -797,8 +1071,8 @@ export class UniversalAgentService {
     rawArgs: Record<string, unknown>,
     ctx: {
       user: AuthenticatedUserContext;
-      reality: WorkspaceReality;
-      capacity: CalibratedCapacitySnapshot;
+      reality: WorkspaceReality | null;
+      capacity: CalibratedCapacitySnapshot | null;
       today: string;
       timeZone: string;
       lang: "vi" | "en";
@@ -807,11 +1081,63 @@ export class UniversalAgentService {
       projectMap: Map<string, Project>;
       milestoneMap: Map<string, Milestone>;
       llmClient: LLMJsonClient;
-      webLookupCount: number;
-      onWebLookup: (citations: GroundedCitation[]) => void;
+      onCitations: (citations: GroundedCitation[]) => void;
       onAssumption: (msg: string) => void;
     },
   ): Promise<Record<string, unknown>> {
+    if (name === "get_saved_context") {
+      const query = typeof rawArgs.query === "string" ? rawArgs.query : undefined;
+      const kinds = Array.isArray(rawArgs.kinds)
+        ? (rawArgs.kinds as Array<"USER_CONTEXT" | "ANALYSIS" | "DECISION">)
+        : undefined;
+      const records = this.memoryService.searchRelevantContext(ctx.user, { query, kinds, today: ctx.today, limit: 10 });
+      return {
+        records: records.map((r) => ({
+          id: r.id,
+          kind: r.kind,
+          title: r.title,
+          summary: r.summary,
+          status: r.status,
+          provenance: r.provenance,
+          revisitConditions: r.revisitConditions,
+          revisitAfterDate: r.revisitAfterDate,
+          updatedAt: r.updatedAt,
+        })),
+      };
+    }
+
+    if (name === "web_lookup_reference") {
+      const query = typeof rawArgs.query === "string" ? rawArgs.query.trim() : "";
+      if (!query) return { available: false, reason: "Query is required." };
+      if (typeof ctx.llmClient.groundedLookup !== "function") {
+        ctx.onAssumption(
+          ctx.lang === "vi"
+            ? `Chưa tra cứu được web cho "${query}" — dùng ước lượng tham khảo.`
+            : `Web lookup unavailable for "${query}" — using estimated benchmark.`,
+        );
+        return { available: false, reason: "PROVIDER_UNSUPPORTED" };
+      }
+      const res = await ctx.llmClient.groundedLookup(query, ctx.lang);
+      ctx.onCitations(res.citations);
+      if (!res.available) {
+        ctx.onAssumption(
+          ctx.lang === "vi"
+            ? `Tra cứu ngoài không khả dụng (${res.reason ?? "offline"}) cho "${query}" — đã gắn nhãn giả định.`
+            : `External lookup unavailable (${res.reason ?? "offline"}) for "${query}" — labeled as assumption.`,
+        );
+      }
+      return {
+        available: res.available,
+        summary: res.summary ?? null,
+        citations: res.citations,
+        reason: res.reason ?? null,
+      };
+    }
+
+    if (!ctx.reality || !ctx.capacity) {
+      return { error: "Workspace context not loaded." };
+    }
+
     if (name === "get_workspace_overview") {
       const includeCompleted = Boolean(rawArgs.includeCompleted);
       const actions = includeCompleted
@@ -922,7 +1248,12 @@ export class UniversalAgentService {
     if (name === "get_schedule") {
       const startDate = typeof rawArgs.startDate === "string" ? rawArgs.startDate : ctx.today;
       const endDate = typeof rawArgs.endDate === "string" ? rawArgs.endDate : ctx.today;
-      const entries = ctx.reality.schedules
+      const outOfWindow =
+        startDate < ctx.reality.scheduleWindow.startDate || endDate > ctx.reality.scheduleWindow.endDate;
+      const sourceSchedules = outOfWindow
+        ? await this.container.planningService.getSchedulesByDateRange(ctx.user, { startDate, endDate })
+        : ctx.reality.schedules;
+      const entries = sourceSchedules
         .filter((s) => {
           const d = formatDateInTimezone(new Date(s.startAt), ctx.timeZone);
           return d >= startDate && d <= endDate;
@@ -1010,59 +1341,6 @@ export class UniversalAgentService {
         },
       });
       return { slots };
-    }
-
-    if (name === "get_saved_context") {
-      const query = typeof rawArgs.query === "string" ? rawArgs.query : undefined;
-      const kinds = Array.isArray(rawArgs.kinds) ? (rawArgs.kinds as Array<"USER_CONTEXT" | "ANALYSIS" | "DECISION">) : undefined;
-      const records = this.memoryService.searchRelevantContext(ctx.user, { query, kinds, today: ctx.today, limit: 10 });
-      return {
-        records: records.map((r) => ({
-          id: r.id,
-          kind: r.kind,
-          title: r.title,
-          summary: r.summary,
-          status: r.status,
-          provenance: r.provenance,
-          revisitConditions: r.revisitConditions,
-          revisitAfterDate: r.revisitAfterDate,
-          updatedAt: r.updatedAt,
-        })),
-      };
-    }
-
-    if (name === "web_lookup_reference") {
-      if (ctx.webLookupCount >= 1) {
-        return {
-          available: false,
-          reason: "SINGLE_HOP_LIMIT_REACHED: Web lookup is capped at 1 call per turn. Use gathered context and state clear assumptions instead.",
-        };
-      }
-      const query = typeof rawArgs.query === "string" ? rawArgs.query.trim() : "";
-      if (!query) return { available: false, reason: "Query is required." };
-      if (typeof ctx.llmClient.groundedLookup !== "function") {
-        ctx.onAssumption(
-          ctx.lang === "vi"
-            ? `Chưa tra cứu được web cho "${query}" — dùng ước lượng tham khảo.`
-            : `Web lookup unavailable for "${query}" — using estimated benchmark.`,
-        );
-        return { available: false, reason: "PROVIDER_UNSUPPORTED" };
-      }
-      const res = await ctx.llmClient.groundedLookup(query, ctx.lang);
-      ctx.onWebLookup(res.citations);
-      if (!res.available) {
-        ctx.onAssumption(
-          ctx.lang === "vi"
-            ? `Tra cứu ngoài không khả dụng (${res.reason ?? "offline"}) cho "${query}" — đã gắn nhãn giả định.`
-            : `External lookup unavailable (${res.reason ?? "offline"}) for "${query}" — labeled as assumption.`,
-        );
-      }
-      return {
-        available: res.available,
-        summary: res.summary ?? null,
-        citations: res.citations,
-        reason: res.reason ?? null,
-      };
     }
 
     return { error: `Unknown read tool: ${name}` };

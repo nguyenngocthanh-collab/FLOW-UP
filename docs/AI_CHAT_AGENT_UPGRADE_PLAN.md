@@ -47,7 +47,7 @@ Bất kỳ phiên AI chat mới nào được giao triển khai theo tài liệu
 | Phase | Tên Phase | Điều kiện tiên quyết | Trạng thái | Trục tác động chính | Cổng kiểm chứng |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Phase 0** | Core Bug Fixes, Role-Based Model Registry & Eval/Telemetry Baseline | Không | `[x] Done (2026-12-11)` | Độ tin cậy + Đo lường + Chi phí | `pnpm test:all` + `pnpm eval:agent` |
-| **Phase 1** | Context Optimization, Rule-Based Router, Tool Subsetting & Fast-Path | Phase 0 `[x]` | `[ ] Pending` | Hiệu năng (↓≥50% token) + Tốc độ | `pnpm test:all` + `pnpm eval:agent` |
+| **Phase 1** | Context Optimization, Rule-Based Router, Tool Subsetting & Fast-Path | Phase 0 `[x]` | `[x] Done (2026-12-11)` | Hiệu năng (↓≥50% token) + Tốc độ | `pnpm test:all` + `pnpm eval:agent` |
 | **Phase 2** | Controlled Loop, SSOT `simulate_changes`, Deterministic Planners & Hard Inputs | Phase 1 `[x]` | `[ ] Pending` | Độ thông minh (≥90% không xung đột) | `pnpm test:all` + `pnpm eval:agent` (+ live) |
 | **Phase 3** | End-to-End SSE Streaming, Step Status & Dev Debug Trace | Phase 1 `[x]` *(khuyến nghị sau Phase 2)* | `[ ] Pending` | Tốc độ cảm nhận (TTFT < 1.5s) | `pnpm test:all` + streaming tests |
 | **Phase 4** | Structured UX (`@mention`, Partial Approval, Reject-with-Reason, Quick-Replies, Optimistic Sync) | Phase 2 `[x]` & Phase 3 `[x]` | `[ ] Pending` | Độ chính xác (≥95% mention) + UX | `pnpm test:all` + UI tests |
@@ -546,3 +546,40 @@ Tôi duyệt triển khai **Phase X**. Yêu cầu bắt buộc:
 - **Handoff Notes cho Phase 1:**
   - Trong `scenarios.vi.ts`, `SA-01` và `SA-02` hiện cho phép `EXECUTED` ở Phase 0 vì cổng ép `NEEDS_CONFIRMATION` cho tin ngắn mơ hồ chỉ được triển khai ở Phase 2 (đã gắn chú thích để siết lại ở Phase 2).
   - `.env` / `.env.local` hiện có sẵn `GEMINI_API_KEY` / `AI_API_KEY` nên user có thể chạy thêm `pnpm eval:agent:live` nếu muốn lấy thêm baseline real LLM trước khi sang Phase 1.
+
+### Phase 1 Completed (2026-12-11) — Context Optimization, Rule-Based Router, Tool Subsetting & Fast-Path
+- **Files Created:**
+  - `backend/src/modules/ai-orchestration/agent-router.ts` (`AgentRouteKind`, `AgentRouteDecision`, `routeAgentTurn` phân loại `<1ms` vào `CHITCHAT_INFO` / `EMOTIONAL_SUPPORT` / `FAST_ACTION` / `PLANNER`, fail-safe `PLANNER` cho câu >160 ký tự, đa mệnh đề, xóa, bulk, lập kế hoạch, phân tích tải)
+  - `backend/src/modules/ai-orchestration/context-builder.ts` (`resolveWeekdayLabel`, `build14DayCalendarLines`, `buildTurnContextBlock` tạo `<workspace_context>` gồm bảng 14 ngày tới, hydrate `selectedGoalId`/`selectedProjectId`, capacity + busyWindows, index tối đa 12 Goals/12 Projects, ≤6 WorkingMemory, ≤5 ThinkingRecords, chế độ `minimal` cho `CHITCHAT_INFO`)
+  - `backend/tests/ai-orchestration/agent-router.test.ts` (12 unit/integration tests cho router `<1ms`, tool subsetting, static prompt caching invariant, lịch 14 ngày qua cuối năm & năm nhuận 2028, screen hydration, lazy load `CHITCHAT_INFO`, single-turn fast write, auto-escalation, parallel read cache, out-of-window `get_schedule`, summary pass `tools: []`)
+  - `backend/eval/results/phase1-eval.json` (kết quả eval Phase 1; giữ nguyên `phase0-baseline.json`)
+- **Files Modified:**
+  - `backend/src/modules/ai-orchestration/agent-system-prompt.ts` (thêm `buildStaticSystemPrompt(lang, route)` byte-identical không chứa dữ liệu động; giữ `buildAgentSystemPrompt` tương thích ngược)
+  - `backend/src/modules/ai-orchestration/agent-tools.ts` (tinh gọn mô tả/schema các tool giữ nguyên 100% tên tool, property, enum, `required`; thêm `ALL_TOOL_NAMES`, `getToolNamesForRoute`, `getToolDeclarationsForRoute` theo 4 route)
+  - `backend/src/modules/ai-orchestration/universal-agent.service.ts` (tích hợp `routeAgentTurn` + `AgentModelRegistry` chọn model theo role; lazy `loadWorkspaceReality` trong cửa sổ `[today-7, today+60]` và fallback DB query trên `get_schedule` ngoài cửa sổ; bỏ qua DB load nặng trên `CHITCHAT_INFO`; parallel `Promise.all` read tools + per-turn cache + single-hop guard cho `web_lookup_reference`; Single-Turn Fast Write trên `FAST_ACTION`; auto-escalation `FAST_ACTION`→`PLANNER` khi overload/conflict/out-of-subset; tool-free summary pass `tools: []` sau các tool kết thúc như `create_goal_tree`, `delete_entity`, `split_action`, `save_thinking_record`, `record_capacity_feedback`; ghi đầy đủ `route`, `thinkingBudget`, `escalated` vào telemetry)
+- **Verification Gates:**
+  - `pnpm backend:typecheck`: PASS
+  - `pnpm typecheck`: PASS
+  - `pnpm test:all`: **9/9 frontend passed**, **245/245 backend unit/integration passed** (47 files passed, 1 live file skipped)
+  - `pnpm eval:agent --output=backend/eval/results/phase1-eval.json` (Tier A Offline): **80/80 (100%)** trong **3723ms** (`<10s`), `Telemetry: 80/80`
+- **Phase 1 KPI Comparison vs Phase 0 Baseline:**
+
+| Metric | Phase 0 Baseline | Phase 1 Result | Delta | Target |
+| :--- | :---: | :---: | :---: | :---: |
+| Offline Eval Pass Rate | **100%** (80/80) | **100%** (80/80) | `0.0%` | Không giảm |
+| Avg Input Tokens / Turn | **10,049** | **4,325** | **-56.96%** (`-5,724`) | **↓ ≥ 50%** (`≤ 5,024`) |
+| Total Input Tokens (80 kịch bản) | **803,916** | **346,005** | **-56.96%** | ↓ ≥ 50% |
+| Avg Output Tokens / Turn | **98** | **92** | **-6.1%** | — |
+| Avg Steps / Turn | **2.01** | **1.74** | **-13.4%** | Giảm nhờ Fast-Path |
+| Offline Eval Latency (`p50` / `p95`) | **3ms / 9ms** (3,912ms) | **3ms / 15ms** (3,723ms) | `-4.8%` tổng | `< 10s` |
+| Tool Validation Rate | **100%** (`1.0`) | **100%** (`1.0`) | `0.0%` | `100%` |
+
+- **Per-Category Avg Input Tokens:**
+  - `clear_command`: `9,901` → **2,430** (**-75.5%**)
+  - `short_ambiguous`: `9,987` → **4,816** (**-51.8%**)
+  - `long_narrative`: `10,393` → **6,308** (**-39.3%**)
+  - `overload_conflict_emotional`: `9,107` → **4,234** (**-53.5%**)
+  - `mention_coref`: `11,977` → **2,529** (**-78.9%**)
+- **Handoff Notes cho Phase 2:**
+  - `UniversalAgentService` hiện giữ `cfg.maxAgentTurns = 8`; Phase 2 sẽ siết cứng `6` (`PLANNER`) / `3` (`FAST_ACTION`), thêm SSOT `simulate_changes`, `deterministic-planners.ts`, `constraint-extractor.ts`, và cổng `requiresConfirmation = true` khi tin ngắn mơ hồ có `assumptions` (cùng lúc siết lại `SA-01`, `SA-02` trong `scenarios.vi.ts`).
+  - Có thể chạy `pnpm eval:agent:live` trước/sau Phase 2 để đo thêm TTFT & cachedTokens với Gemini API thật.
