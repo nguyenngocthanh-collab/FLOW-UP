@@ -274,6 +274,30 @@ CREATE TABLE IF NOT EXISTS execution_signals (
   metadata_json TEXT NOT NULL DEFAULT '{}',
   created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS agent_telemetry (
+  id TEXT PRIMARY KEY,
+  request_id TEXT NOT NULL,
+  session_id TEXT,
+  user_id TEXT NOT NULL,
+  workspace_id TEXT NOT NULL,
+  receipt_id TEXT,
+  route TEXT NOT NULL,
+  model TEXT NOT NULL,
+  thinking_budget INTEGER NOT NULL DEFAULT 0,
+  ttft_ms INTEGER,
+  total_latency_ms INTEGER NOT NULL,
+  input_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  cached_tokens INTEGER NOT NULL DEFAULT 0,
+  step_count INTEGER NOT NULL DEFAULT 0,
+  tool_calls_json TEXT NOT NULL DEFAULT '[]',
+  tool_valid INTEGER NOT NULL DEFAULT 1,
+  escalated INTEGER NOT NULL DEFAULT 0,
+  undo_triggered INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
 `;
 
 export const INDEXES_SQL = `
@@ -316,6 +340,10 @@ CREATE INDEX IF NOT EXISTS idx_agent_links_target
   ON agent_record_links(target_type, target_id);
 CREATE INDEX IF NOT EXISTS idx_execution_signals_user_ws_created
   ON execution_signals(user_id, workspace_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_agent_telemetry_ws_created
+  ON agent_telemetry(workspace_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_agent_telemetry_receipt
+  ON agent_telemetry(receipt_id);
 `;
 
 /** Additive guards keep parent links workspace-scoped even when rows bypass services. */

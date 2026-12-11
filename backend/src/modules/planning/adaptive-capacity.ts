@@ -94,7 +94,11 @@ export class AdaptiveCapacityEngine {
       maxContinuousMinutes: HUMAN_BASELINE_CAPACITY.maxContinuousMinutes,
       bufferMinutes: HUMAN_BASELINE_CAPACITY.bufferMinutes,
       busyWindows: [],
-      calibrationMeta: { fatigueSignal: "NONE", reasons: [] },
+      calibrationMeta: {
+        baseDailyCapacityMinutes: HUMAN_BASELINE_CAPACITY.dailyCapacityMinutes,
+        fatigueSignal: "NONE",
+        reasons: [],
+      },
     });
   }
 
@@ -125,7 +129,9 @@ export class AdaptiveCapacityEngine {
     });
     const ctxAdj = extractContextAdjustments(contextRecords);
 
-    let effectiveMinutes = ctxAdj.explicitDailyMinutes ?? profile.dailyCapacityMinutes;
+    const baseDailyCapacityMinutes =
+      profile.calibrationMeta.baseDailyCapacityMinutes ?? HUMAN_BASELINE_CAPACITY.dailyCapacityMinutes;
+    let effectiveMinutes = ctxAdj.explicitDailyMinutes ?? baseDailyCapacityMinutes;
     const workStartHour = ctxAdj.workStartHour ?? profile.workStartHour;
     const workEndHour = ctxAdj.workEndHour ?? profile.workEndHour;
     const busyWindows = [...profile.busyWindows, ...ctxAdj.busyWindows];
@@ -238,6 +244,7 @@ export class AdaptiveCapacityEngine {
         busyWindows: profile.busyWindows,
         calibrationMeta: {
           ...profile.calibrationMeta,
+          baseDailyCapacityMinutes,
           lastCalibratedAt: (params.now ?? new Date()).toISOString(),
           fatigueSignal,
           reasons,
@@ -247,7 +254,7 @@ export class AdaptiveCapacityEngine {
 
     return {
       dailyCapacityMinutes: effectiveMinutes,
-      baselineMinutes: HUMAN_BASELINE_CAPACITY.dailyCapacityMinutes,
+      baselineMinutes: baseDailyCapacityMinutes,
       workStartHour,
       workEndHour,
       maxContinuousMinutes: profile.maxContinuousMinutes,

@@ -8,6 +8,7 @@ import type { ScheduleEntry } from "../planning/planning.types.ts";
 import type { Project } from "../workspace/workspace.types.ts";
 import type {
   AgentProposalOption,
+  AgentTelemetryToolCall,
   SqliteAgentRepository,
   WorkingMemoryState,
 } from "../../infrastructure/repositories/sqlite-agent.repository.ts";
@@ -45,6 +46,7 @@ import {
   type LLMJsonClient,
 } from "./model-registry.ts";
 import { ThinkingMemoryService } from "./thinking-memory.service.ts";
+import { AgentTelemetryService } from "./agent-telemetry.service.ts";
 
 export interface AgentChatTurnInput {
   message: string;
@@ -165,6 +167,7 @@ function updateWorkingMemory(
 export class UniversalAgentService {
   private readonly capacityEngine: AdaptiveCapacityEngine;
   private readonly memoryService: ThinkingMemoryService;
+  private readonly telemetryService: AgentTelemetryService;
 
   constructor(
     private readonly container: ApplicationContainer,
@@ -174,6 +177,7 @@ export class UniversalAgentService {
   ) {
     this.capacityEngine = new AdaptiveCapacityEngine(agentRepo, signalsService);
     this.memoryService = new ThinkingMemoryService(agentRepo);
+    this.telemetryService = new AgentTelemetryService(agentRepo);
   }
 
   async handleTurn(
@@ -181,6 +185,7 @@ export class UniversalAgentService {
     input: AgentChatTurnInput,
     llmClient: LLMJsonClient = createConfiguredLLMClient(),
   ): Promise<AgentChatResponse> {
+    const turnStartedAt = Date.now();
     const cfg = getAgentConfig();
     const requestId = randomUUID().slice(0, 8);
     const lang: "vi" | "en" = input.lang === "en" ? "en" : "vi";
@@ -208,6 +213,38 @@ export class UniversalAgentService {
       input.message.slice(0, 60),
     );
 
+    let modelUsed = llmClient.config.model || cfg.primaryModel;
+    let inputTokens = 0;
+    let outputTokens = 0;
+    let cachedTokens = 0;
+    let stepCount = 0;
+    const toolCallsLog: AgentTelemetryToolCall[] = [];
+    let toolValid = true;
+
+    const finishTurn = (res: AgentChatResponse, statusOverride?: string): AgentChatResponse => {
+      this.telemetryService.recordTurn({
+        requestId,
+        sessionId: res.sessionId ?? session.id,
+        userId: user.userId,
+        workspaceId: user.workspaceId!,
+        receiptId: res.receiptId ?? null,
+        route: "PLANNER",
+        model: modelUsed,
+        thinkingBudget: llmClient.config.thinkingBudget ?? cfg.thinkingBudget,
+        ttftMs: null,
+        totalLatencyMs: Date.now() - turnStartedAt,
+        inputTokens,
+        outputTokens,
+        cachedTokens,
+        stepCount,
+        toolCalls: toolCallsLog,
+        toolValid,
+        escalated: false,
+        status: statusOverride ?? res.status,
+      });
+      return res;
+    };
+
     const userText =
       input.answers && Object.keys(input.answers).length > 0
         ? `${input.originalPrompt ? `[Original request: ${input.originalPrompt}]\n` : ""}User answers:\n${Object.entries(input.answers)
@@ -216,27 +253,27 @@ export class UniversalAgentService {
         : input.message.trim();
 
     if (!userText) {
-      return {
+      return finishTurn({
         status: "INFO",
         intent: "UNIVERSAL",
         sessionId: session.id,
         reply: vi ? "Bạn hãy nhập điều muốn trao đổi hoặc thực hiện nhé." : "Please enter what you would like to discuss or do.",
-      };
+      }, "EMPTY_INPUT");
     }
 
     if (this.usageLimiter && !this.usageLimiter.reserve(user.userId)) {
-      return {
+      return finishTurn({
         status: "INFO",
         intent: "UNIVERSAL",
         sessionId: session.id,
         reply: vi
           ? "Bạn đã chạm giới hạn lượt gọi AI hôm nay. Bạn vẫn có thể thao tác thủ công trên Lịch và Mục tiêu hoặc thử lại sau."
           : "You have reached today's AI usage limit. You can continue manually or try again tomorrow.",
-      };
+      }, "RATE_LIMITED");
     }
 
     if (!llmClient.isConfigured() || typeof llmClient.chatWithTools !== "function") {
-      return {
+      return finishTurn({
         status: "INFO",
         intent: "UNIVERSAL",
         sessionId: session.id,
@@ -244,7 +281,7 @@ export class UniversalAgentService {
           ? "Trợ lý AI chưa sẵn sàng vì chưa cấu hình khóa API (GEMINI_API_KEY / AI_API_KEY) trên máy chủ. Bạn vẫn có thể lập mục tiêu, xếp lịch và dùng Smart Schedule thủ công bình thường."
           : "AI assistant is unavailable because no server API key (GEMINI_API_KEY / AI_API_KEY) is configured. You can still manage goals and schedules manually.",
         warnings: [vi ? "Thiếu cấu hình nhà cung cấp LLM." : "LLM provider is not configured."],
-      };
+      }, "UNCONFIGURED");
     }
 
     // Load real workspace + calibrated capacity + memory + conversation history
@@ -269,6 +306,8 @@ export class UniversalAgentService {
       for (const m of dbHistory) {
         if (m.role === "user" || m.role === "assistant") {
           mergedHistory.push({ role: m.role, text: m.contentText });
+        } else if (m.role === "system" && m.contentText.trim()) {
+          mergedHistory.push({ role: "user", text: `[System] ${m.contentText.trim()}` });
         }
       }
     } else if (Array.isArray(input.history)) {
@@ -329,6 +368,7 @@ export class UniversalAgentService {
 
     for (let turn = 0; turn < cfg.maxAgentTurns; turn++) {
       const t0 = Date.now();
+      stepCount++;
       let llmTurn;
       try {
         llmTurn = await llmClient.chatWithTools({
@@ -348,13 +388,20 @@ export class UniversalAgentService {
           ? `Không thể hoàn thành yêu cầu AI (${classified.code}: ${classified.message}). Vui lòng thử lại hoặc thực hiện thủ công.`
           : `Unable to complete AI request (${classified.code}: ${classified.message}). Please retry or continue manually.`;
         this.agentRepo.appendMessage(session.id, "assistant", errReply, { status: "INFO", errorCode: classified.code });
-        return {
+        return finishTurn({
           status: "INFO",
           intent: "UNIVERSAL",
           sessionId: session.id,
           reply: errReply,
           warnings: [classified.message],
-        };
+        }, classified.code);
+      }
+
+      modelUsed = llmTurn.modelUsed || modelUsed;
+      if (llmTurn.usage) {
+        inputTokens += llmTurn.usage.inputTokens ?? 0;
+        outputTokens += llmTurn.usage.outputTokens ?? 0;
+        cachedTokens += llmTurn.usage.cachedTokens ?? 0;
       }
 
       if (cfg.debug) {
@@ -389,9 +436,12 @@ export class UniversalAgentService {
 
       for (const tc of llmTurn.toolCalls) {
         if (tc.name === "ask_user") {
+          const tcStart = Date.now();
           const parsedAsk = validateAskUserArgs(tc.args);
           if (!parsedAsk.valid) {
             repairCount++;
+            toolValid = false;
+            toolCallsLog.push({ name: tc.name, durationMs: Date.now() - tcStart, cached: false, ok: false });
             toolResults.push({
               id: tc.id,
               name: tc.name,
@@ -400,6 +450,7 @@ export class UniversalAgentService {
             if (repairCount > cfg.maxRepairAttempts) hitUnrecoverableRepair = true;
             continue;
           }
+          toolCallsLog.push({ name: tc.name, durationMs: Date.now() - tcStart, cached: false, ok: true });
           askQuestionsPayload = parsedAsk.value;
           stopLoopForAsk = true;
           toolResults.push({ id: tc.id, name: tc.name, response: { handedToUser: true } });
@@ -407,6 +458,7 @@ export class UniversalAgentService {
         }
 
         if (READ_ONLY_TOOL_NAMES.has(tc.name)) {
+          const tcStart = Date.now();
           const readResult = await this.executeReadTool(tc.name, tc.args, {
             user,
             reality,
@@ -426,11 +478,14 @@ export class UniversalAgentService {
             },
             onAssumption: (msg) => loopAssumptions.push(msg),
           });
+          const readOk = !(typeof readResult.error === "string" && readResult.error.length > 0);
+          toolCallsLog.push({ name: tc.name, durationMs: Date.now() - tcStart, cached: false, ok: readOk });
           toolResults.push({ id: tc.id, name: tc.name, response: readResult });
           continue;
         }
 
         // Write tool → convert & validate strictly; feed errors back into repair loop
+        const tcStart = Date.now();
         const converted = toolCallToOperations(tc.name, tc.args, {
           timeZone,
           today,
@@ -439,6 +494,8 @@ export class UniversalAgentService {
         });
         if (!converted.valid) {
           repairCount++;
+          toolValid = false;
+          toolCallsLog.push({ name: tc.name, durationMs: Date.now() - tcStart, cached: false, ok: false });
           toolResults.push({
             id: tc.id,
             name: tc.name,
@@ -452,6 +509,7 @@ export class UniversalAgentService {
           continue;
         }
 
+        toolCallsLog.push({ name: tc.name, durationMs: Date.now() - tcStart, cached: false, ok: true });
         stagedOps.push(...converted.operations);
         toolResults.push({
           id: tc.id,
@@ -471,13 +529,13 @@ export class UniversalAgentService {
           ? "AI tạo tham số thao tác không hợp lệ sau nhiều lần tự sửa. Vui lòng diễn đạt lại yêu cầu cụ thể hơn."
           : "AI produced invalid operation arguments after repair attempts. Please rephrase your request.";
         this.agentRepo.appendMessage(session.id, "assistant", repairErr, { status: "INFO", errorCode: "AI_TOOL_REPAIR_EXHAUSTED" });
-        return {
+        return finishTurn({
           status: "INFO",
           intent: "UNIVERSAL",
           sessionId: session.id,
           reply: repairErr,
           warnings: [repairErr],
-        };
+        }, "REPAIR_EXHAUSTED");
       }
 
       if (stopLoopForAsk) {
@@ -507,7 +565,7 @@ export class UniversalAgentService {
         },
       };
       this.agentRepo.appendMessage(session.id, "assistant", reply, res);
-      return res;
+      return finishTurn(res, "ASK_QUESTIONS");
     }
 
     // Case B: Write operations staged → deterministic server-side evaluation
@@ -525,17 +583,18 @@ export class UniversalAgentService {
       });
 
       if (!evalResult.valid) {
+        toolValid = false;
         const errReply = vi
           ? `Không thể thực hiện thay đổi: ${evalResult.validationErrors.join("; ")}`
           : `Cannot apply changes: ${evalResult.validationErrors.join("; ")}`;
         this.agentRepo.appendMessage(session.id, "assistant", errReply, { status: "INFO" });
-        return {
+        return finishTurn({
           status: "INFO",
           intent: "UNIVERSAL",
           sessionId: session.id,
           reply: errReply,
           warnings: evalResult.validationErrors,
-        };
+        }, "VALIDATION_ERROR");
       }
 
       const treeOp = stagedOps.find((o): o is Extract<AgentOperation, { kind: "CREATE_GOAL_TREE" }> => o.kind === "CREATE_GOAL_TREE");
@@ -635,7 +694,7 @@ export class UniversalAgentService {
           },
         };
         this.agentRepo.appendMessage(session.id, "assistant", reply, res);
-        return res;
+        return finishTurn(res, "NEEDS_CONFIRMATION");
       }
 
       // LOW risk → execute immediately with persisted receipt + 1-click Undo
@@ -707,7 +766,7 @@ export class UniversalAgentService {
         },
       };
       this.agentRepo.appendMessage(session.id, "assistant", reply, res);
-      return res;
+      return finishTurn(res, hasFailures ? "PARTIAL_FAILURE" : "EXECUTED");
     }
 
     // Case C: Pure reasoning / analysis / advice / natural response
@@ -730,7 +789,7 @@ export class UniversalAgentService {
       },
     };
     this.agentRepo.appendMessage(session.id, "assistant", reply, res);
-    return res;
+    return finishTurn(res, "INFO");
   }
 
   private async executeReadTool(
@@ -1026,13 +1085,15 @@ export class UniversalAgentService {
     if (!proposal) throw new Error("Proposal not found.");
     if (proposal.status !== "PENDING") throw new Error(`Proposal already ${proposal.status}.`);
 
-    const chosenOption =
-      (input.optionId ? proposal.options.find((o) => o.optionId === input.optionId) : undefined) ??
-      proposal.options[0];
-    const opsToRun =
-      Array.isArray(input.operations) && input.operations.length > 0
-        ? input.operations
-        : ((chosenOption?.operations ?? []) as AgentOperation[]);
+    // Always resolve operations from server-persisted proposal options; ignore raw client `input.operations`.
+    void input.operations;
+    const chosenOption = input.optionId
+      ? proposal.options.find((o) => o.optionId === input.optionId)
+      : proposal.options[0];
+    if (input.optionId && !chosenOption) {
+      throw new Error(`Proposal option "${input.optionId}" not found.`);
+    }
+    const opsToRun = (chosenOption?.operations ?? []) as AgentOperation[];
     if (!opsToRun.length) throw new Error("No operations found on selected option.");
 
     const lang = input.lang === "en" ? "en" : "vi";
@@ -1064,6 +1125,27 @@ export class UniversalAgentService {
           ? `Áp dụng ${executed.succeededCount} mục, ${executed.failedCount} mục thất bại`
           : `Applied ${executed.succeededCount}, failed ${executed.failedCount}`;
 
+    if (executed.succeededCount > 0 && proposal.sessionId) {
+      const optionLabel = chosenOption?.label ?? chosenOption?.optionId ?? "default";
+      const systemNote = vi
+        ? `Người dùng đã duyệt phương án "${optionLabel}" cho đề xuất "${proposal.title ?? proposal.id}": ${summary}.`
+        : `User approved option "${optionLabel}" for proposal "${proposal.title ?? proposal.id}": ${summary}.`;
+      this.agentRepo.appendMessage(proposal.sessionId, "system", systemNote, {
+        event: "PROPOSAL_APPROVED",
+        proposalId: proposal.id,
+        optionId: chosenOption?.optionId ?? null,
+        receiptId: executed.receiptId ?? null,
+      });
+      if (executed.receiptId) {
+        this.telemetryService.attachReceiptToLatestSessionTelemetry(
+          user.userId,
+          user.workspaceId,
+          proposal.sessionId,
+          executed.receiptId,
+        );
+      }
+    }
+
     return {
       proposalId: proposal.id,
       receiptId: executed.receiptId,
@@ -1076,7 +1158,20 @@ export class UniversalAgentService {
 
   rejectProposal(user: AuthenticatedUserContext, proposalId: string): boolean {
     if (!user.workspaceId) return false;
+    const existing = this.agentRepo.getProposal(user.userId, user.workspaceId, proposalId);
+    if (!existing || existing.status !== "PENDING") return false;
     const updated = this.agentRepo.updateProposalStatus(user.userId, user.workspaceId, proposalId, "REJECTED");
+    if (updated?.sessionId) {
+      this.agentRepo.appendMessage(
+        updated.sessionId,
+        "system",
+        `Người dùng đã từ chối đề xuất "${updated.title ?? updated.id}".`,
+        {
+          event: "PROPOSAL_REJECTED",
+          proposalId: updated.id,
+        },
+      );
+    }
     return Boolean(updated);
   }
 
@@ -1087,6 +1182,7 @@ export class UniversalAgentService {
     if (receipt.revertedAt) return 0; // Idempotent already reverted
     const reverted = await undoAgentOperations(this.container, user, receipt.undoPayload as UndoRecord, this.agentRepo);
     this.agentRepo.markReceiptReverted(user.userId, user.workspaceId, receipt.id);
+    this.telemetryService.markUndoneByReceipt(user.userId, user.workspaceId, receipt.id);
     return reverted;
   }
 }

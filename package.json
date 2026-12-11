@@ -22,7 +22,9 @@
     "backend:typecheck": "tsc -p tsconfig.backend.json --noEmit",
     "backend:test": "vitest run --config backend/vitest.config.ts",
     "backend:db:init": "vite-node backend/src/server/init-db.ts",
-    "test:all": "vitest run && vitest run --config backend/vitest.config.ts"
+    "test:all": "vitest run && vitest run --config backend/vitest.config.ts",
+    "eval:agent": "vite-node backend/eval/run-agent-eval.ts --mode=offline",
+    "eval:agent:live": "vite-node backend/eval/run-agent-eval.ts --mode=live"
   },
   "dependencies": {
     "@google/genai": "^3.5.0",

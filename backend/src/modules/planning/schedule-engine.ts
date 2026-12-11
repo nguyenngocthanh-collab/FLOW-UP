@@ -75,6 +75,7 @@ export interface ScheduleConflictInfo {
   incomingTitle: string;
   incomingStartAt: string;
   incomingEndAt: string;
+  conflictKind?: "SCHEDULE" | "BUSY_WINDOW" | "INTRA_BATCH";
 }
 
 export interface FreeSlot {
@@ -249,12 +250,65 @@ export function simulateScheduleAndWorkload(
 
   const actionMap = new Map(actions.map((a) => [a.id, a]));
   const conflicts: ScheduleConflictInfo[] = [];
+  const movedIds = new Set(moveMap.keys());
+  const addList = hypothetical?.addSchedules ?? [];
+  const moveList = hypothetical?.moveSchedules ?? [];
 
-  // Detect conflicts caused by hypothetical additions or moves against surviving schedules
-  for (const add of hypothetical?.addSchedules ?? []) {
+  const checkBusyWindows = (
+    incomingTitle: string,
+    startIso: string,
+    endIso: string,
+    startMs: number,
+    endMs: number,
+  ) => {
+    const busyWindows = rawSettings.busyWindows ?? [];
+    if (busyWindows.length === 0) return;
+    const startDay = formatDateInTimezone(new Date(startMs), timeZone);
+    const endDay = formatDateInTimezone(new Date(endMs), timeZone);
+    const daysToCheck = startDay === endDay ? [startDay] : [startDay, endDay];
+    for (const day of daysToCheck) {
+      const dow = weekdayOfDate(day);
+      for (let bwIdx = 0; bwIdx < busyWindows.length; bwIdx++) {
+        const bw = busyWindows[bwIdx];
+        if (!bw.daysOfWeek.includes(dow)) continue;
+        const bwStartIso = localDateTimeToISO(
+          day,
+          Math.floor(bw.startMinute / 60),
+          bw.startMinute % 60,
+          timeZone,
+        );
+        const endDayOffset = Math.floor(bw.endMinute / 1440);
+        const endRem = ((bw.endMinute % 1440) + 1440) % 1440;
+        const bwEndDate = endDayOffset === 0 ? day : addDaysISO(day, endDayOffset);
+        const bwEndIso = localDateTimeToISO(bwEndDate, Math.floor(endRem / 60), endRem % 60, timeZone);
+        const bwStartMs = Date.parse(bwStartIso);
+        const bwEndMs = Date.parse(bwEndIso);
+        if (bwStartMs < endMs && bwEndMs > startMs) {
+          conflicts.push({
+            existingScheduleId: `busy-${day}-${bwIdx}`,
+            existingActionId: "",
+            existingActionTitle: bw.label || (vi ? "Khung giờ bận cố định" : "Fixed busy window"),
+            existingPriority: "URGENT",
+            existingStartAt: bwStartIso,
+            existingEndAt: bwEndIso,
+            incomingTitle,
+            incomingStartAt: startIso,
+            incomingEndAt: endIso,
+            conflictKind: "BUSY_WINDOW",
+          });
+        }
+      }
+    }
+  };
+
+  // Detect conflicts caused by hypothetical additions against surviving schedules & busy windows
+  for (let i = 0; i < addList.length; i++) {
+    const add = addList[i];
     const addStart = Date.parse(add.startAt);
     const addEnd = Date.parse(add.endAt);
     if (!Number.isFinite(addStart) || !Number.isFinite(addEnd)) continue;
+    const addTitle = add.title ?? (vi ? "Sự kiện mới" : "New event");
+
     for (const s of baseSchedules) {
       const sStart = Date.parse(s.startAt);
       const sEnd = Date.parse(s.endAt);
@@ -267,24 +321,54 @@ export function simulateScheduleAndWorkload(
           existingPriority: act?.priority ?? "MEDIUM",
           existingStartAt: s.startAt,
           existingEndAt: s.endAt,
-          incomingTitle: add.title ?? (vi ? "Sự kiện mới" : "New event"),
+          incomingTitle: addTitle,
           incomingStartAt: add.startAt,
           incomingEndAt: add.endAt,
+          conflictKind: movedIds.has(s.id) ? "INTRA_BATCH" : "SCHEDULE",
         });
       }
     }
+
+    // Intra-batch collisions among addSchedules
+    for (let j = i + 1; j < addList.length; j++) {
+      const other = addList[j];
+      const oStart = Date.parse(other.startAt);
+      const oEnd = Date.parse(other.endAt);
+      if (!Number.isFinite(oStart) || !Number.isFinite(oEnd)) continue;
+      if (addStart < oEnd && addEnd > oStart) {
+        conflicts.push({
+          existingScheduleId: `intra-batch-add-${i}`,
+          existingActionId: add.actionId ?? "",
+          existingActionTitle: addTitle,
+          existingPriority: add.priority ?? "MEDIUM",
+          existingStartAt: add.startAt,
+          existingEndAt: add.endAt,
+          incomingTitle: other.title ?? (vi ? "Sự kiện mới" : "New event"),
+          incomingStartAt: other.startAt,
+          incomingEndAt: other.endAt,
+          conflictKind: "INTRA_BATCH",
+        });
+      }
+    }
+
+    checkBusyWindows(addTitle, add.startAt, add.endAt, addStart, addEnd);
   }
-  for (const mv of hypothetical?.moveSchedules ?? []) {
+
+  // Detect conflicts caused by hypothetical moves against unmoved schedules, other moves, and busy windows
+  for (let i = 0; i < moveList.length; i++) {
+    const mv = moveList[i];
     const mvStart = Date.parse(mv.toStartAt);
     const mvEnd = Date.parse(mv.toEndAt);
     if (!Number.isFinite(mvStart) || !Number.isFinite(mvEnd)) continue;
+    const mvAct = actionMap.get(rawSchedules.find((r) => r.id === mv.scheduleId)?.actionId ?? "");
+    const mvTitle = mvAct?.title ?? (vi ? "Công việc đã dời" : "Moved task");
+
     for (const s of baseSchedules) {
-      if (s.id === mv.scheduleId) continue;
+      if (s.id === mv.scheduleId || movedIds.has(s.id)) continue;
       const sStart = Date.parse(s.startAt);
       const sEnd = Date.parse(s.endAt);
       if (sStart < mvEnd && sEnd > mvStart) {
         const act = actionMap.get(s.actionId);
-        const mvAct = actionMap.get(rawSchedules.find((r) => r.id === mv.scheduleId)?.actionId ?? "");
         conflicts.push({
           existingScheduleId: s.id,
           existingActionId: s.actionId,
@@ -292,12 +376,39 @@ export function simulateScheduleAndWorkload(
           existingPriority: act?.priority ?? "MEDIUM",
           existingStartAt: s.startAt,
           existingEndAt: s.endAt,
-          incomingTitle: mvAct?.title ?? "Moved task",
+          incomingTitle: mvTitle,
           incomingStartAt: mv.toStartAt,
           incomingEndAt: mv.toEndAt,
+          conflictKind: "SCHEDULE",
         });
       }
     }
+
+    // Intra-batch collisions among moveSchedules
+    for (let j = i + 1; j < moveList.length; j++) {
+      const other = moveList[j];
+      if (other.scheduleId === mv.scheduleId) continue;
+      const oStart = Date.parse(other.toStartAt);
+      const oEnd = Date.parse(other.toEndAt);
+      if (!Number.isFinite(oStart) || !Number.isFinite(oEnd)) continue;
+      if (mvStart < oEnd && mvEnd > oStart) {
+        const otherAct = actionMap.get(rawSchedules.find((r) => r.id === other.scheduleId)?.actionId ?? "");
+        conflicts.push({
+          existingScheduleId: mv.scheduleId,
+          existingActionId: mvAct?.id ?? "",
+          existingActionTitle: mvTitle,
+          existingPriority: mvAct?.priority ?? "MEDIUM",
+          existingStartAt: mv.toStartAt,
+          existingEndAt: mv.toEndAt,
+          incomingTitle: otherAct?.title ?? (vi ? "Công việc đã dời" : "Moved task"),
+          incomingStartAt: other.toStartAt,
+          incomingEndAt: other.toEndAt,
+          conflictKind: "INTRA_BATCH",
+        });
+      }
+    }
+
+    checkBusyWindows(mvTitle, mv.toStartAt, mv.toEndAt, mvStart, mvEnd);
   }
 
   const horizonDays = Array.from({ length: horizonCount }, (_, i) => addDaysISO(today, i));

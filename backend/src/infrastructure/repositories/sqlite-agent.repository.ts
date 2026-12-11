@@ -111,6 +111,7 @@ export interface BusyWindow {
 }
 
 export interface CapacityCalibrationMeta {
+  baseDailyCapacityMinutes?: number;
   lastCalibratedAt?: string;
   fatigueSignal?: "NONE" | "MILD" | "HIGH";
   reasons?: string[];
@@ -147,6 +148,37 @@ export interface ExecutionSignal {
   goalId: string | null;
   signalType: ExecutionSignalType;
   metadata: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface AgentTelemetryToolCall {
+  name: string;
+  durationMs: number;
+  cached?: boolean;
+  ok: boolean;
+}
+
+export interface AgentTelemetryRecord {
+  id: string;
+  requestId: string;
+  sessionId: string | null;
+  userId: string;
+  workspaceId: string;
+  receiptId: string | null;
+  route: string;
+  model: string;
+  thinkingBudget: number;
+  ttftMs: number | null;
+  totalLatencyMs: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  stepCount: number;
+  toolCalls: AgentTelemetryToolCall[];
+  toolValid: boolean;
+  escalated: boolean;
+  undoTriggered: boolean;
+  status: string;
   createdAt: string;
 }
 
@@ -907,5 +939,204 @@ export class SqliteAgentRepository {
       metadata: parseJsonSafe<Record<string, unknown>>(r.metadata_json, {}),
       createdAt: r.created_at,
     }));
+  }
+
+  // --- Agent Telemetry ---
+
+  private mapTelemetryRow(row: {
+    id: string;
+    request_id: string;
+    session_id: string | null;
+    user_id: string;
+    workspace_id: string;
+    receipt_id: string | null;
+    route: string;
+    model: string;
+    thinking_budget: number;
+    ttft_ms: number | null;
+    total_latency_ms: number;
+    input_tokens: number;
+    output_tokens: number;
+    cached_tokens: number;
+    step_count: number;
+    tool_calls_json: string;
+    tool_valid: number;
+    escalated: number;
+    undo_triggered: number;
+    status: string;
+    created_at: string;
+  }): AgentTelemetryRecord {
+    return {
+      id: row.id,
+      requestId: row.request_id,
+      sessionId: row.session_id,
+      userId: row.user_id,
+      workspaceId: row.workspace_id,
+      receiptId: row.receipt_id,
+      route: row.route,
+      model: row.model,
+      thinkingBudget: row.thinking_budget,
+      ttftMs: row.ttft_ms,
+      totalLatencyMs: row.total_latency_ms,
+      inputTokens: row.input_tokens,
+      outputTokens: row.output_tokens,
+      cachedTokens: row.cached_tokens,
+      stepCount: row.step_count,
+      toolCalls: parseJsonSafe<AgentTelemetryToolCall[]>(row.tool_calls_json, []),
+      toolValid: row.tool_valid === 1,
+      escalated: row.escalated === 1,
+      undoTriggered: row.undo_triggered === 1,
+      status: row.status,
+      createdAt: row.created_at,
+    };
+  }
+
+  recordTelemetry(input: {
+    requestId: string;
+    sessionId?: string | null;
+    userId: string;
+    workspaceId: string;
+    receiptId?: string | null;
+    route: string;
+    model: string;
+    thinkingBudget?: number;
+    ttftMs?: number | null;
+    totalLatencyMs: number;
+    inputTokens?: number;
+    outputTokens?: number;
+    cachedTokens?: number;
+    stepCount?: number;
+    toolCalls?: AgentTelemetryToolCall[];
+    toolValid?: boolean;
+    escalated?: boolean;
+    undoTriggered?: boolean;
+    status: string;
+    createdAt?: string;
+  }): AgentTelemetryRecord {
+    const id = randomUUID();
+    const createdAt = input.createdAt ?? new Date().toISOString();
+    const thinkingBudget = input.thinkingBudget ?? 0;
+    const ttftMs = input.ttftMs ?? null;
+    const totalLatencyMs = Math.max(0, Math.round(input.totalLatencyMs));
+    const inputTokens = Math.max(0, Math.round(input.inputTokens ?? 0));
+    const outputTokens = Math.max(0, Math.round(input.outputTokens ?? 0));
+    const cachedTokens = Math.max(0, Math.round(input.cachedTokens ?? 0));
+    const stepCount = Math.max(0, Math.round(input.stepCount ?? 0));
+    const toolCalls = input.toolCalls ?? [];
+    const toolValid = input.toolValid !== false;
+    const escalated = Boolean(input.escalated);
+    const undoTriggered = Boolean(input.undoTriggered);
+
+    this.connection.db
+      .prepare(
+        `INSERT INTO agent_telemetry (
+          id, request_id, session_id, user_id, workspace_id, receipt_id, route, model,
+          thinking_budget, ttft_ms, total_latency_ms, input_tokens, output_tokens, cached_tokens,
+          step_count, tool_calls_json, tool_valid, escalated, undo_triggered, status, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.requestId,
+        input.sessionId ?? null,
+        input.userId,
+        input.workspaceId,
+        input.receiptId ?? null,
+        input.route,
+        input.model,
+        thinkingBudget,
+        ttftMs,
+        totalLatencyMs,
+        inputTokens,
+        outputTokens,
+        cachedTokens,
+        stepCount,
+        JSON.stringify(toolCalls),
+        toolValid ? 1 : 0,
+        escalated ? 1 : 0,
+        undoTriggered ? 1 : 0,
+        input.status,
+        createdAt,
+      );
+
+    return {
+      id,
+      requestId: input.requestId,
+      sessionId: input.sessionId ?? null,
+      userId: input.userId,
+      workspaceId: input.workspaceId,
+      receiptId: input.receiptId ?? null,
+      route: input.route,
+      model: input.model,
+      thinkingBudget,
+      ttftMs,
+      totalLatencyMs,
+      inputTokens,
+      outputTokens,
+      cachedTokens,
+      stepCount,
+      toolCalls,
+      toolValid,
+      escalated,
+      undoTriggered,
+      status: input.status,
+      createdAt,
+    };
+  }
+
+  markTelemetryUndoneByReceipt(userId: string, workspaceId: string, receiptId: string): boolean {
+    const res = this.connection.db
+      .prepare(
+        `UPDATE agent_telemetry SET undo_triggered = 1
+         WHERE receipt_id = ? AND user_id = ? AND workspace_id = ?`,
+      )
+      .run(receiptId, userId, workspaceId);
+    return Number(res.changes) > 0;
+  }
+
+  attachReceiptToLatestSessionTelemetry(
+    userId: string,
+    workspaceId: string,
+    sessionId: string,
+    receiptId: string,
+  ): boolean {
+    const latest = this.connection.db
+      .prepare(
+        `SELECT id FROM agent_telemetry
+         WHERE user_id = ? AND workspace_id = ? AND session_id = ?
+           AND status = 'NEEDS_CONFIRMATION' AND receipt_id IS NULL
+         ORDER BY created_at DESC LIMIT 1`,
+      )
+      .get(userId, workspaceId, sessionId) as { id: string } | undefined;
+    if (!latest) return false;
+    const res = this.connection.db
+      .prepare(`UPDATE agent_telemetry SET receipt_id = ? WHERE id = ?`)
+      .run(receiptId, latest.id);
+    return Number(res.changes) > 0;
+  }
+
+  listTelemetry(
+    workspaceId: string,
+    options?: { limit?: number; sinceIso?: string },
+  ): AgentTelemetryRecord[] {
+    let sql = `SELECT * FROM agent_telemetry WHERE workspace_id = ?`;
+    const params: Array<string | number> = [workspaceId];
+    if (options?.sinceIso) {
+      sql += ` AND created_at >= ?`;
+      params.push(options.sinceIso);
+    }
+    sql += ` ORDER BY created_at DESC LIMIT ?`;
+    params.push(options?.limit ?? 100);
+    const rows = this.connection.db.prepare(sql).all(...params) as Array<
+      Parameters<SqliteAgentRepository["mapTelemetryRow"]>[0]
+    >;
+    return rows.map((r) => this.mapTelemetryRow(r));
+  }
+
+  getTelemetryByRequestId(requestId: string): AgentTelemetryRecord | null {
+    const row = this.connection.db
+      .prepare(`SELECT * FROM agent_telemetry WHERE request_id = ? ORDER BY created_at DESC LIMIT 1`)
+      .get(requestId) as Parameters<SqliteAgentRepository["mapTelemetryRow"]>[0] | undefined;
+    return row ? this.mapTelemetryRow(row) : null;
   }
 }

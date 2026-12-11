@@ -13,7 +13,9 @@ import type {
 } from "../../infrastructure/repositories/sqlite-agent.repository.ts";
 import type { CalibratedCapacitySnapshot } from "../planning/adaptive-capacity.ts";
 import {
+  findConflictFreeSlots,
   simulateScheduleAndWorkload,
+  type FreeSlot,
   type HypotheticalScheduleChanges,
 } from "../planning/schedule-engine.ts";
 import {
@@ -21,6 +23,7 @@ import {
   addDaysISO,
   formatDateInTimezone,
   localDateTimeToISO,
+  minuteOfDayInTimezone,
   normalizeTimezone,
   timeStringInTimezone,
 } from "../planning/timezone-utils.ts";
@@ -261,6 +264,23 @@ function formatHourRange(startAt: string, endAt: string, tz: string): string {
 }
 
 /**
+ * Computes end UTC ISO timestamp for a local start time + duration, rolling over midnight cleanly.
+ */
+export function computeLocalEndISO(
+  date: string,
+  startHour: number,
+  startMinute: number,
+  durationMinutes: number,
+  tz: string,
+): string {
+  const endTotalMin = startHour * 60 + startMinute + durationMinutes;
+  const dayOffset = Math.floor(endTotalMin / 1440);
+  const remMin = ((endTotalMin % 1440) + 1440) % 1440;
+  const endDate = dayOffset === 0 ? date : addDaysISO(date, dayOffset);
+  return localDateTimeToISO(endDate, Math.floor(remMin / 60), remMin % 60, tz);
+}
+
+/**
  * Converts an LLM tool call (name + args) into strictly validated `AgentOperation[]`.
  * Returns exact validation error messages so the LLM repair loop can self-correct.
  */
@@ -478,8 +498,7 @@ export function toolCallToOperations(
     const existingDur = Math.max(15, Math.round((Date.parse(existing.endAt) - Date.parse(existing.startAt)) / 60000));
     const dur = optNumber(rawArgs.durationMinutes, 15, 480) ?? existingDur;
     const toStartAt = localDateTimeToISO(toDate, toStartHour, toStartMinute, tz);
-    const endTotalMin = toStartHour * 60 + toStartMinute + dur;
-    const toEndAt = localDateTimeToISO(toDate, Math.min(23, Math.floor(endTotalMin / 60)), endTotalMin % 60, tz);
+    const toEndAt = computeLocalEndISO(toDate, toStartHour, toStartMinute, dur, tz);
     const act = context.actionsById.get(existing.actionId);
 
     return {
@@ -805,8 +824,7 @@ export async function evaluateOperationBatch(
         validationErrors.push(`Action "${op.actionId}" not found.`);
       } else {
         const startAt = localDateTimeToISO(op.date, op.startHour, op.startMinute ?? 0, tz);
-        const endMin = op.startHour * 60 + (op.startMinute ?? 0) + op.durationMinutes;
-        const endAt = localDateTimeToISO(op.date, Math.min(23, Math.floor(endMin / 60)), endMin % 60, tz);
+        const endAt = computeLocalEndISO(op.date, op.startHour, op.startMinute ?? 0, op.durationMinutes, tz);
         hypothetical.addSchedules!.push({
           actionId: act.id,
           title: act.title,
@@ -823,8 +841,7 @@ export async function evaluateOperationBatch(
     } else if (op.kind === "CREATE_SCHEDULED_EVENT") {
       mutationCount++;
       const startAt = localDateTimeToISO(op.date, op.startHour, op.startMinute ?? 0, tz);
-      const endMin = op.startHour * 60 + (op.startMinute ?? 0) + op.durationMinutes;
-      const endAt = localDateTimeToISO(op.date, Math.min(23, Math.floor(endMin / 60)), endMin % 60, tz);
+      const endAt = computeLocalEndISO(op.date, op.startHour, op.startMinute ?? 0, op.durationMinutes, tz);
       hypothetical.addSchedules!.push({
         title: op.title,
         startAt,
@@ -1004,40 +1021,171 @@ export async function evaluateOperationBatch(
       .filter((d) => d.date >= options.today && d.loadRatio < 0.75)
       .sort((a, b) => a.loadRatio - b.loadRatio);
 
-    // Build spread-out alternative for schedule shifts/creates
-    if (lighterDays.length > 0 && !hasPlanTree) {
+    // Build spread-out alternative for schedule shifts/creates using real conflict-free slots
+    if ((lighterDays.length > 0 || hasConflicts) && !hasPlanTree) {
+      const candidateLighterDates = lighterDays.map((d) => d.date);
+      const virtualSchedules: ScheduleEntry[] = [...options.schedules];
+      const nowForSlots =
+        options.today === formatDateInTimezone(new Date(), tz)
+          ? new Date()
+          : new Date(localDateTimeToISO(options.today, options.capacity.workStartHour, 0, tz));
+      const slotSettings = {
+        dailyCapacityMinutes: options.capacity.dailyCapacityMinutes,
+        workStartHour: options.capacity.workStartHour,
+        workEndHour: options.capacity.workEndHour,
+        maxContinuousMinutes: options.capacity.maxContinuousMinutes,
+        bufferMinutes: options.capacity.bufferMinutes,
+        busyWindows: options.capacity.busyWindows,
+        timeZone: tz,
+        now: nowForSlots,
+      };
+
+      const pickFreeSlot = (
+        durationMinutes: number,
+        preferredDays: string[],
+        excludeScheduleId?: string,
+      ): FreeSlot | null => {
+        for (const day of preferredDays) {
+          const found = findConflictFreeSlots(options.actions, virtualSchedules, {
+            startDate: day,
+            endDate: day,
+            durationMinutes,
+            settings: slotSettings,
+            excludeScheduleId,
+            maxResults: 1,
+          });
+          if (found.length > 0) return found[0];
+        }
+        const fallbackFound = findConflictFreeSlots(options.actions, virtualSchedules, {
+          startDate: options.today,
+          endDate: addDaysISO(options.today, 13),
+          durationMinutes,
+          settings: slotSettings,
+          excludeScheduleId,
+          maxResults: 1,
+        });
+        return fallbackFound[0] ?? null;
+      };
+
+      const chosenDates: string[] = [];
+      let changedAny = false;
       const spreadOps: AgentOperation[] = operations.map((op, idx) => {
-        const targetDay = lighterDays[idx % lighterDays.length].date;
+        const rotatedDays =
+          candidateLighterDates.length > 0
+            ? [
+                ...candidateLighterDates.slice(idx % candidateLighterDates.length),
+                ...candidateLighterDates.slice(0, idx % candidateLighterDates.length),
+              ]
+            : [];
+        const fallbackDay = rotatedDays[0] ?? options.today;
+
         if (op.kind === "SHIFT_DUE_DATE") {
-          return { ...op, toDueDate: targetDay };
+          if (op.toDueDate !== fallbackDay) changedAny = true;
+          chosenDates.push(fallbackDay);
+          return { ...op, toDueDate: fallbackDay };
+        }
+        if (op.kind === "SCHEDULE_ACTION") {
+          const slot = pickFreeSlot(op.durationMinutes, rotatedDays);
+          if (slot) {
+            const minOfDay = minuteOfDayInTimezone(slot.startAt, tz);
+            virtualSchedules.push({
+              id: `virtual-sched-${idx}`,
+              actionId: op.actionId,
+              dailyPlanId: null,
+              startAt: slot.startAt,
+              endAt: slot.endAt,
+              createdAt: slot.startAt,
+              updatedAt: slot.startAt,
+            });
+            changedAny = true;
+            chosenDates.push(slot.date);
+            return {
+              ...op,
+              date: slot.date,
+              startHour: Math.floor(minOfDay / 60),
+              startMinute: minOfDay % 60,
+            };
+          }
+          return { ...op, date: fallbackDay };
         }
         if (op.kind === "CREATE_SCHEDULED_EVENT") {
-          return { ...op, date: targetDay };
+          const slot = pickFreeSlot(op.durationMinutes, rotatedDays);
+          if (slot) {
+            const minOfDay = minuteOfDayInTimezone(slot.startAt, tz);
+            virtualSchedules.push({
+              id: `virtual-event-${idx}`,
+              actionId: `virtual-action-${idx}`,
+              dailyPlanId: null,
+              startAt: slot.startAt,
+              endAt: slot.endAt,
+              createdAt: slot.startAt,
+              updatedAt: slot.startAt,
+            });
+            changedAny = true;
+            chosenDates.push(slot.date);
+            return {
+              ...op,
+              date: slot.date,
+              startHour: Math.floor(minOfDay / 60),
+              startMinute: minOfDay % 60,
+            };
+          }
+          return { ...op, date: fallbackDay };
         }
         if (op.kind === "MOVE_SCHEDULE") {
-          const dur = Math.max(30, Math.round((Date.parse(op.toEndAt) - Date.parse(op.toStartAt)) / 60000));
-          const toStartAt = localDateTimeToISO(targetDay, 9, 0, tz);
-          const toEndAt = localDateTimeToISO(targetDay, Math.floor((540 + dur) / 60), (540 + dur) % 60, tz);
+          const dur = Math.max(15, Math.round((Date.parse(op.toEndAt) - Date.parse(op.toStartAt)) / 60000));
+          const slot = pickFreeSlot(dur, rotatedDays, op.scheduleId);
+          if (slot) {
+            const existingIdx = virtualSchedules.findIndex((s) => s.id === op.scheduleId);
+            if (existingIdx >= 0) {
+              virtualSchedules[existingIdx] = {
+                ...virtualSchedules[existingIdx],
+                startAt: slot.startAt,
+                endAt: slot.endAt,
+              };
+            } else {
+              virtualSchedules.push({
+                id: op.scheduleId,
+                actionId: op.actionId,
+                dailyPlanId: null,
+                startAt: slot.startAt,
+                endAt: slot.endAt,
+                createdAt: slot.startAt,
+                updatedAt: slot.startAt,
+              });
+            }
+            changedAny = true;
+            chosenDates.push(slot.date);
+            return { ...op, toStartAt: slot.startAt, toEndAt: slot.endAt };
+          }
+          const toStartAt = localDateTimeToISO(fallbackDay, options.capacity.workStartHour, 0, tz);
+          const toEndAt = computeLocalEndISO(fallbackDay, options.capacity.workStartHour, 0, dur, tz);
+          chosenDates.push(fallbackDay);
           return { ...op, toStartAt, toEndAt };
         }
         return op;
       });
-      lighterLabel = vi
-        ? `Dàn đều sang ngày thoáng (${lighterDays[0].date})`
-        : `Spread onto lighter days (${lighterDays[0].date})`;
-      lighterOperations = spreadOps;
-      choices.push({
-        optionId: "opt-spread",
-        label: lighterLabel,
-        rationale: vi
-          ? "Phân bổ sang các ngày tải <75% để giữ nhịp bền vững, tránh dồn quá tải."
-          : "Distributes work across <75% load days to protect recovery.",
-        impactSummary: vi
-          ? `Giảm đỉnh tải xuống dưới ngưỡng an toàn (${lighterDays.slice(0, 2).map((d) => d.date).join(", ")}).`
-          : `Reduces peak load below threshold (${lighterDays.slice(0, 2).map((d) => d.date).join(", ")}).`,
-        isRecommended: true,
-        operations: spreadOps,
-      });
+
+      if (candidateLighterDates.length > 0 || changedAny) {
+        const displayDates = Array.from(new Set(chosenDates.length > 0 ? chosenDates : candidateLighterDates));
+        const firstDisplay = displayDates[0] ?? options.today;
+        lighterLabel = vi
+          ? `Dàn đều sang khung trống (${firstDisplay})`
+          : `Spread onto free slots (${firstDisplay})`;
+        lighterOperations = spreadOps;
+        choices.push({
+          optionId: "opt-spread",
+          label: lighterLabel,
+          rationale: vi
+            ? "Phân bổ vào khung giờ trống không xung đột trên các ngày thoáng để giữ nhịp bền vững."
+            : "Distributes work into conflict-free slots on lighter days to protect recovery.",
+          impactSummary: vi
+            ? `Xếp vào khung trống an toàn (${displayDates.slice(0, 2).join(", ")}).`
+            : `Places into conflict-free slots (${displayDates.slice(0, 2).join(", ")}).`,
+          isRecommended: true,
+          operations: spreadOps,
+        });
+      }
     } else if (hasPlanTree) {
       // Build lighter plan (fewer initial actions + +30% longer target horizon)
       const lighterPlanOps: AgentOperation[] = operations.map((op) => {
@@ -1496,8 +1644,7 @@ export async function executeAgentOperations(
         } else failItem(prevRes.data.title, r.error.message);
       } else if (op.kind === "SCHEDULE_ACTION") {
         const startAt = localDateTimeToISO(op.date, op.startHour, op.startMinute ?? 0, tz);
-        const endMin = op.startHour * 60 + (op.startMinute ?? 0) + op.durationMinutes;
-        const endAt = localDateTimeToISO(op.date, Math.min(23, Math.floor(endMin / 60)), endMin % 60, tz);
+        const endAt = computeLocalEndISO(op.date, op.startHour, op.startMinute ?? 0, op.durationMinutes, tz);
         const sched = await container.planningService.createSchedule(user, {
           actionId: op.actionId,
           startAt,
@@ -1526,8 +1673,7 @@ export async function executeAgentOperations(
         touchedEntities.push({ type: "action", id: aRes.data.id, title: aRes.data.title });
 
         const startAt = localDateTimeToISO(op.date, op.startHour, op.startMinute ?? 0, tz);
-        const endMin = op.startHour * 60 + (op.startMinute ?? 0) + op.durationMinutes;
-        const endAt = localDateTimeToISO(op.date, Math.min(23, Math.floor(endMin / 60)), endMin % 60, tz);
+        const endAt = computeLocalEndISO(op.date, op.startHour, op.startMinute ?? 0, op.durationMinutes, tz);
         const sched = await container.planningService.createSchedule(user, {
           actionId: aRes.data.id,
           startAt,

@@ -97,4 +97,46 @@ describe("Timezone Utils & AdaptiveCapacityEngine", () => {
     expect(calibrated.fatigueSignal).toBe("NONE");
     expect(calibrated.dailyCapacityMinutes).toBeGreaterThan(HUMAN_BASELINE_CAPACITY.dailyCapacityMinutes);
   });
+
+  it("BUG-1: does not compound-decay dailyCapacityMinutes across 10 consecutive persisted calibrate() calls with OVERLOADED feedback", async () => {
+    const userId = "u-cap-bug1-over";
+    const wsId = "ws-cap-bug1-over";
+    signals.recordUserLoadFeedback(userId, wsId, "OVERLOADED", "Hôm nay hơi quá tải");
+
+    const results: number[] = [];
+    for (let i = 0; i < 10; i++) {
+      const snap = await capacity.calibrate({
+        userId,
+        workspaceId: wsId,
+        actions: [],
+        lang: "vi",
+        persist: true,
+      });
+      results.push(snap.dailyCapacityMinutes);
+    }
+
+    // 360 * 0.85 = 306 — must stay stable at 306 rather than compounding toward 120
+    expect(results).toEqual(Array(10).fill(306));
+  });
+
+  it("BUG-1: does not compound-inflate dailyCapacityMinutes across 10 consecutive persisted calibrate() calls with UNDERLOADED feedback", async () => {
+    const userId = "u-cap-bug1-under";
+    const wsId = "ws-cap-bug1-under";
+    signals.recordUserLoadFeedback(userId, wsId, "UNDERLOADED", "Còn dư sức");
+
+    const results: number[] = [];
+    for (let i = 0; i < 10; i++) {
+      const snap = await capacity.calibrate({
+        userId,
+        workspaceId: wsId,
+        actions: [],
+        lang: "vi",
+        persist: true,
+      });
+      results.push(snap.dailyCapacityMinutes);
+    }
+
+    // 360 * 1.10 = 396 — must stay stable at 396 rather than compounding toward 540
+    expect(results).toEqual(Array(10).fill(396));
+  });
 });
