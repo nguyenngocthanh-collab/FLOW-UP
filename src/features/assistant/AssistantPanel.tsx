@@ -23,6 +23,7 @@ import type {
   AgentTradeOffChoice,
   AgentUndoRecord,
 } from '../../types/domain';
+import { AgentMarkdown } from './AgentMarkdown';
 import { AgentMemoryView } from './AgentMemoryView';
 import { AgentPlanCard } from './AgentPlanCard';
 import './assistant-panel.css';
@@ -503,7 +504,9 @@ export default function AssistantPanel({
             <>
               {messages.map((m) => (
                 <div key={m.id} className={`ai-msg ai-msg--${m.role}`}>
-                  <div className="ai-bubble">{m.text}</div>
+                  <div className="ai-bubble">
+                    {m.role === 'assistant' ? <AgentMarkdown text={m.text} /> : m.text}
+                  </div>
 
                   {m.role === 'assistant' &&
                     (m.planBlueprint ||

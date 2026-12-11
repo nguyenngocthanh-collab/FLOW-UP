@@ -517,6 +517,11 @@ export class OpenAICompatibleLLMClient implements LLMJsonClient {
   }
 }
 
+function nonEmptyEnv(val?: string): string | undefined {
+  const trimmed = val?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
 /**
  * Single developer-controlled entry point for swapping models/providers.
  * Reads defaults from `agent-config.ts` (`MODE = max_quality` by default).
@@ -524,9 +529,13 @@ export class OpenAICompatibleLLMClient implements LLMJsonClient {
 export function createConfiguredLLMClient(overrides?: Partial<AIModelConfig>): LLMJsonClient {
   const agentCfg = getAgentConfig();
   const provider: AIProviderKind = overrides?.provider ?? agentCfg.provider;
-  const model = overrides?.model ?? agentCfg.primaryModel;
-  const apiKey = overrides?.apiKey ?? process.env.AI_API_KEY ?? process.env.GEMINI_API_KEY;
-  const baseUrl = overrides?.baseUrl ?? process.env.AI_BASE_URL ?? "https://api.openai.com/v1";
+  const model = nonEmptyEnv(overrides?.model) ?? agentCfg.primaryModel;
+  const apiKey =
+    nonEmptyEnv(overrides?.apiKey) ??
+    nonEmptyEnv(process.env.AI_API_KEY) ??
+    nonEmptyEnv(process.env.GEMINI_API_KEY) ??
+    nonEmptyEnv(process.env.GOOGLE_API_KEY);
+  const baseUrl = nonEmptyEnv(overrides?.baseUrl) ?? nonEmptyEnv(process.env.AI_BASE_URL) ?? "https://api.openai.com/v1";
   const timeoutMs = overrides?.timeoutMs ?? agentCfg.timeoutMs;
 
   const config: AIModelConfig = {

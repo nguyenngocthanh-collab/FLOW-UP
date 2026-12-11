@@ -24,8 +24,8 @@ export function getAgentConfig(): AgentRuntimeConfig {
   const provider: "gemini" | "openai-compatible" =
     rawProvider === "openai-compatible" ? "openai-compatible" : "gemini";
 
-  const defaultPrimary = provider === "gemini" ? "gemini-2.5-flash" : "gpt-4o-mini";
-  const primaryModel = process.env.AI_MODEL || process.env.GEMINI_MODEL || defaultPrimary;
+  const defaultPrimary = provider === "gemini" ? "gemini-3.8-flash" : "gpt-4o-mini";
+  const primaryModel = process.env.AI_MODEL?.trim() || process.env.GEMINI_MODEL?.trim() || defaultPrimary;
 
   const fallbackRaw = process.env.AI_FALLBACK_MODELS ?? "";
   const fallbackModels = fallbackRaw
@@ -33,8 +33,10 @@ export function getAgentConfig(): AgentRuntimeConfig {
     .map((s) => s.trim())
     .filter((s) => s.length > 0 && s !== primaryModel);
 
-  if (fallbackModels.length === 0 && provider === "gemini" && primaryModel !== "gemini-2.5-flash-lite") {
-    fallbackModels.push("gemini-2.5-flash-lite");
+  if (fallbackModels.length === 0 && provider === "gemini") {
+    for (const candidate of ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite"]) {
+      if (candidate !== primaryModel) fallbackModels.push(candidate);
+    }
   }
 
   const maxOutputTokens =

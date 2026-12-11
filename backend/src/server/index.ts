@@ -1,38 +1,44 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { createApp } from "./app.ts";
 
-// Simple .env reader if .env file exists
-function loadEnv(): void {
-  const envPath = path.resolve(process.cwd(), ".env");
-
-  if (fs.existsSync(envPath)) {
-    try {
-      const content = fs.readFileSync(envPath, "utf-8");
-
-      for (const line of content.split("\n")) {
-        const trimmed = line.trim();
-
-        if (!trimmed || trimmed.startsWith("#")) continue;
-
-        const eqIdx = trimmed.indexOf("=");
-
-        if (eqIdx !== -1) {
-          const key = trimmed.slice(0, eqIdx).trim();
-          const val = trimmed
-            .slice(eqIdx + 1)
-            .trim()
-            .replace(/^["']|["']$/g, "");
-
-          if (!(key in process.env)) {
-            process.env[key] = val;
-          }
-        }
+// Robust .env / .env.local reader (checks both cwd and repo root, strips BOM, fills empty vars)
+function loadEnvFile(envPath: string): void {
+  if (!fs.existsSync(envPath)) return;
+  try {
+    const content = fs.readFileSync(envPath, "utf-8").replace(/^\uFEFF/, "");
+    for (const line of content.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const eqIdx = trimmed.indexOf("=");
+      if (eqIdx === -1) continue;
+      const key = trimmed.slice(0, eqIdx).trim();
+      const val = trimmed
+        .slice(eqIdx + 1)
+        .trim()
+        .replace(/^["']|["']$/g, "");
+      if (!key) continue;
+      if (!(key in process.env) || !process.env[key]?.trim()) {
+        process.env[key] = val;
       }
-    } catch {
-      // ignore
     }
+  } catch {
+    // ignore unreadable env file
+  }
+}
+
+function loadEnv(): void {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+  const candidates = [
+    path.resolve(process.cwd(), ".env.local"),
+    path.resolve(process.cwd(), ".env"),
+    path.resolve(repoRoot, ".env.local"),
+    path.resolve(repoRoot, ".env"),
+  ];
+  for (const p of new Set(candidates)) {
+    loadEnvFile(p);
   }
 }
 
@@ -86,15 +92,20 @@ const app = createApp({
       devMode
     },
     ai: {
-      apiKey: process.env.GEMINI_API_KEY,
-      model: process.env.GEMINI_MODEL || "gemini-2.5-flash",
-      timeoutMs: positiveLimit("AI_TIMEOUT_MS", 20000, 60000),
+      apiKey: process.env.AI_API_KEY?.trim() || process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim(),
+      model: process.env.AI_MODEL?.trim() || process.env.GEMINI_MODEL?.trim() || "gemini-3.8-flash",
+      timeoutMs: positiveLimit("AI_TIMEOUT_MS", 75000, 120000),
       perUserDaily: positiveLimit("AI_DAILY_USER_LIMIT", 12, 100),
       globalDaily: positiveLimit("AI_DAILY_GLOBAL_LIMIT", 90, 1000),
       enableFallback: true,
     },
   }
 });
+
+const hasAiKey = Boolean(
+  process.env.AI_API_KEY?.trim() || process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim()
+);
+const activeAiModel = process.env.AI_MODEL?.trim() || process.env.GEMINI_MODEL?.trim() || "gemini-3.8-flash";
 
 app.server.listen(port, () => {
   console.log("====================================================");
@@ -104,6 +115,7 @@ app.server.listen(port, () => {
   console.log(`  Database:     ${dbPath}`);
   console.log(`  Environment:  ${nodeEnv}`);
   console.log(`  Dev Mode:     ${devMode ? "ENABLED" : "DISABLED"}`);
+  console.log(`  AI Provider:  ${process.env.AI_PROVIDER || "gemini"} (${activeAiModel}) — Key: ${hasAiKey ? "CONFIGURED" : "MISSING"}`);
   console.log("====================================================");
 });
 

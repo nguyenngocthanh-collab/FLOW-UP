@@ -174,8 +174,93 @@
 }
 
 .ai-msg--assistant .ai-bubble {
+  max-width: 100%;
   padding: 2px 2px;
   color: var(--ink);
+  white-space: normal;
+}
+
+/* Assistant Markdown Rendering */
+.ai-md {
+  display: grid;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ink);
+}
+
+.ai-md__p {
+  margin: 0;
+}
+
+.ai-md__h1,
+.ai-md__h2,
+.ai-md__h3 {
+  margin: 4px 0 0;
+  color: var(--ink);
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.ai-md__h1 {
+  font-size: 15px;
+}
+
+.ai-md__h2 {
+  font-size: 14px;
+}
+
+.ai-md__h3 {
+  font-size: 13.5px;
+}
+
+.ai-md__hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 4px 0;
+}
+
+.ai-md__ul,
+.ai-md__ol {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+}
+
+.ai-md__ul .ai-md__ul,
+.ai-md__ol .ai-md__ul,
+.ai-md__ul .ai-md__ol,
+.ai-md__ol .ai-md__ol {
+  margin-top: 4px;
+  padding-left: 16px;
+}
+
+.ai-md__code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+  color: var(--ink);
+}
+
+.ai-md__pre {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+  overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.ai-md__link {
+  color: var(--green);
+  text-decoration: underline;
 }
 
 .ai-thinking {

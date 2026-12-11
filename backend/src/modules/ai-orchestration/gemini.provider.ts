@@ -67,7 +67,11 @@ export class GeminiAIProvider implements AIProvider {
   private readonly client: GoogleGenAI | null;
   private readonly model: string;
 
-  constructor(apiKey = process.env.GEMINI_API_KEY, model = process.env.GEMINI_MODEL || "gemini-2.5-flash", timeoutMs = 20_000) {
+  constructor(
+    apiKey = process.env.AI_API_KEY?.trim() || process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim(),
+    model = process.env.AI_MODEL?.trim() || process.env.GEMINI_MODEL?.trim() || "gemini-3.8-flash",
+    timeoutMs = 75_000,
+  ) {
     this.client = apiKey ? new GoogleGenAI({ apiKey, httpOptions: { timeout: timeoutMs } }) : null;
     this.model = model;
   }
