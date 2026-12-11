@@ -214,10 +214,28 @@ export interface AgentReceiptItem {
   error?: string;
 }
 
+export type MutatedScope =
+  | "goals"
+  | "projects"
+  | "milestones"
+  | "actions"
+  | "schedules"
+  | "measurements";
+
+export interface ApproveProposalPlanFilter {
+  includeProject?: boolean;
+  milestoneIndices?: number[];
+  actionIndices?: number[];
+  measurementIndices?: number[];
+}
+
 export interface AgentPreviewItem {
   actionLabel: string;
   targetTitle: string;
   impact?: string;
+  opIndex?: number;
+  subItemType?: "goal" | "project" | "milestone" | "action" | "measurement";
+  subIndex?: number;
 }
 
 export interface TradeOffChoice {
@@ -1003,6 +1021,8 @@ export function evaluatePlannedOperations(
         impact: vi
           ? `${op.milestones?.length ?? 0} cột mốc, ${op.actions?.length ?? 0} hành động, ${op.measurements?.length ?? 0} KPI`
           : `${op.milestones?.length ?? 0} milestone(s), ${op.actions?.length ?? 0} action(s)`,
+        opIndex: opIdx,
+        subItemType: "goal",
       });
       if (op.goal.targetDate) {
         plannedDates.push({ opIndex: opIdx, title: op.goal.title, date: op.goal.targetDate });
@@ -1062,7 +1082,7 @@ export function evaluatePlannedOperations(
     } else if (op.kind === "CREATE_ENTITY") {
       mutationCount++;
       const title = String(op.data.title ?? op.data.name ?? op.data.label ?? op.entityType);
-      preview.push({ actionLabel: vi ? "Tạo mới" : "Create", targetTitle: title });
+      preview.push({ actionLabel: vi ? "Tạo mới" : "Create", targetTitle: title, opIndex: opIdx });
       if (op.entityType === "action") {
         const dueDate = optDateStr(op.data.dueDate) ?? null;
         const dur = optNumber(op.data.estimatedDurationMinutes, 10, 240) ?? 45;
@@ -1112,7 +1132,7 @@ export function evaluatePlannedOperations(
                 : op.entityType === "action"
                   ? actionMap.get(op.id)!.title
                   : op.id;
-        preview.push({ actionLabel: vi ? "Cập nhật" : "Update", targetTitle: title });
+        preview.push({ actionLabel: vi ? "Cập nhật" : "Update", targetTitle: title, opIndex: opIdx });
         if (op.entityType === "action" && typeof op.patch.dueDate === "string") {
           hypothetical.shiftDueDates!.push({ actionId: op.id, toDate: op.patch.dueDate });
           const act = actionMap.get(op.id);
@@ -1152,6 +1172,7 @@ export function evaluatePlannedOperations(
           actionLabel: vi ? "Xóa / Lưu trữ" : "Delete / Archive",
           targetTitle: title,
           impact: op.reason,
+          opIndex: opIdx,
         });
       }
     } else if (op.kind === "COMPLETE_ACTION" || op.kind === "REOPEN_ACTION") {
@@ -1162,6 +1183,7 @@ export function evaluatePlannedOperations(
         preview.push({
           actionLabel: op.kind === "COMPLETE_ACTION" ? (vi ? "Hoàn thành" : "Complete") : (vi ? "Mở lại" : "Reopen"),
           targetTitle: act.title,
+          opIndex: opIdx,
         });
       }
     } else if (op.kind === "SCHEDULE_ACTION") {
@@ -1183,6 +1205,7 @@ export function evaluatePlannedOperations(
           actionLabel: vi ? "Xếp lịch" : "Schedule",
           targetTitle: act.title,
           impact: formatHourRange(startAt, endAt, tz),
+          opIndex: opIdx,
         });
         const startMin = op.startHour * 60 + (op.startMinute ?? 0);
         const bounds = resolveParentBounds(act);
@@ -1223,6 +1246,7 @@ export function evaluatePlannedOperations(
         actionLabel: vi ? "Thêm lịch" : "Add event",
         targetTitle: op.title,
         impact: formatHourRange(startAt, endAt, tz),
+        opIndex: opIdx,
       });
       const startMin = op.startHour * 60 + (op.startMinute ?? 0);
       plannedBlocks.push({
@@ -1255,6 +1279,7 @@ export function evaluatePlannedOperations(
           actionLabel: vi ? "Dời lịch" : "Move schedule",
           targetTitle: op.actionTitle,
           impact: `${formatHourRange(op.fromStartAt, op.fromEndAt, tz)} → ${formatHourRange(op.toStartAt, op.toEndAt, tz)}`,
+          opIndex: opIdx,
         });
         const toDate = formatDateInTimezone(new Date(op.toStartAt), tz);
         const startMin = minuteOfDayInTimezone(op.toStartAt, tz);
@@ -1289,7 +1314,7 @@ export function evaluatePlannedOperations(
         validationErrors.push(`Schedule "${op.scheduleId}" not found.`);
       } else {
         hypothetical.removeScheduleIds!.push(op.scheduleId);
-        preview.push({ actionLabel: vi ? "Gỡ khỏi lịch" : "Remove schedule", targetTitle: op.scheduleId });
+        preview.push({ actionLabel: vi ? "Gỡ khỏi lịch" : "Remove schedule", targetTitle: op.scheduleId, opIndex: opIdx });
       }
     } else if (op.kind === "SHIFT_DUE_DATE") {
       mutationCount++;
@@ -1305,6 +1330,7 @@ export function evaluatePlannedOperations(
           actionLabel: vi ? "Đổi hạn" : "Shift due date",
           targetTitle: op.actionTitle,
           impact: `${op.fromDueDate ?? "—"} → ${op.toDueDate}`,
+          opIndex: opIdx,
         });
         const bounds = resolveParentBounds(act);
         plannedDates.push({
@@ -1324,6 +1350,7 @@ export function evaluatePlannedOperations(
           actionLabel: vi ? "Chia nhỏ việc" : "Split action",
           targetTitle: act.title,
           impact: `${op.parts.length} phần`,
+          opIndex: opIdx,
         });
       }
     } else if (op.kind === "SAVE_THINKING_RECORD") {
@@ -1333,6 +1360,7 @@ export function evaluatePlannedOperations(
           actionLabel: vi ? "Lưu quyết định/bối cảnh chính thức" : "Confirm decision/context",
           targetTitle: op.title,
           impact: op.summary.slice(0, 120),
+          opIndex: opIdx,
         });
       }
     }
@@ -1985,6 +2013,122 @@ export async function evaluateOperationBatch(
   return evaluatePlannedOperations(operations, options);
 }
 
+/**
+ * Filters persisted proposal operations on the server according to user partial-approval selections,
+ * while preserving valid SQLite parent-child invariants (e.g. milestones/actions attach to goalId if project is omitted).
+ */
+export function filterProposalOperations(
+  operations: AgentOperation[],
+  selection?: {
+    selectedOperationIndices?: number[];
+    planFilter?: ApproveProposalPlanFilter;
+    lang?: "vi" | "en";
+  },
+): AgentOperation[] {
+  const lang = selection?.lang === "en" ? "en" : "vi";
+  let filtered = operations;
+
+  if (selection?.selectedOperationIndices !== undefined) {
+    const allowedIndices = Array.from(
+      new Set(
+        selection.selectedOperationIndices.filter(
+          (idx): idx is number => Number.isInteger(idx) && idx >= 0 && idx < operations.length,
+        ),
+      ),
+    ).sort((a, b) => a - b);
+    filtered = allowedIndices.map((idx) => operations[idx]);
+    if (filtered.length === 0) {
+      throw new Error(
+        lang === "en"
+          ? "Select at least one item to apply."
+          : "Vui lòng chọn ít nhất 1 mục để áp dụng.",
+      );
+    }
+  }
+
+  const pf = selection?.planFilter;
+  if (!pf) return filtered;
+
+  return filtered.map((op) => {
+    if (op.kind !== "CREATE_GOAL_TREE") return op;
+    const nextMilestones = Array.isArray(pf.milestoneIndices)
+      ? (() => {
+          const set = new Set(pf.milestoneIndices.filter((i) => Number.isInteger(i) && i >= 0));
+          return (op.milestones ?? []).filter((_, idx) => set.has(idx));
+        })()
+      : op.milestones;
+    const nextActions = Array.isArray(pf.actionIndices)
+      ? (() => {
+          const set = new Set(pf.actionIndices.filter((i) => Number.isInteger(i) && i >= 0));
+          return (op.actions ?? []).filter((_, idx) => set.has(idx));
+        })()
+      : op.actions;
+    const nextMeasurements = Array.isArray(pf.measurementIndices)
+      ? (() => {
+          const set = new Set(pf.measurementIndices.filter((i) => Number.isInteger(i) && i >= 0));
+          return (op.measurements ?? []).filter((_, idx) => set.has(idx));
+        })()
+      : op.measurements;
+
+    return {
+      ...op,
+      project: pf.includeProject === false ? undefined : op.project,
+      milestones: nextMilestones,
+      actions: nextActions,
+      measurements: nextMeasurements,
+    };
+  });
+}
+
+export function deriveMutatedScopesFromUndo(undo: Partial<UndoRecord> | null | undefined): MutatedScope[] {
+  if (!undo) return [];
+  const scopes: MutatedScope[] = [];
+  if (
+    (undo.createdGoalIds?.length ?? 0) > 0 ||
+    (undo.updatedGoals?.length ?? 0) > 0 ||
+    (undo.archivedGoals?.length ?? 0) > 0
+  ) {
+    scopes.push("goals");
+  }
+  if (
+    (undo.createdProjectIds?.length ?? 0) > 0 ||
+    (undo.updatedProjects?.length ?? 0) > 0 ||
+    (undo.archivedProjects?.length ?? 0) > 0
+  ) {
+    scopes.push("projects");
+  }
+  if (
+    (undo.createdMilestoneIds?.length ?? 0) > 0 ||
+    (undo.updatedMilestones?.length ?? 0) > 0 ||
+    (undo.deletedMilestones?.length ?? 0) > 0
+  ) {
+    scopes.push("milestones");
+  }
+  if (
+    (undo.createdActionIds?.length ?? 0) > 0 ||
+    (undo.updatedActions?.length ?? 0) > 0 ||
+    (undo.archivedActions?.length ?? 0) > 0 ||
+    (undo.shiftedActions?.length ?? 0) > 0
+  ) {
+    scopes.push("actions");
+  }
+  if (
+    (undo.createdScheduleIds?.length ?? 0) > 0 ||
+    (undo.movedSchedules?.length ?? 0) > 0 ||
+    (undo.removedSchedules?.length ?? 0) > 0
+  ) {
+    scopes.push("schedules");
+  }
+  if (
+    (undo.createdMeasurementIds?.length ?? 0) > 0 ||
+    (undo.updatedMeasurements?.length ?? 0) > 0 ||
+    (undo.archivedMeasurements?.length ?? 0) > 0
+  ) {
+    scopes.push("measurements");
+  }
+  return scopes;
+}
+
 export async function executeAgentOperations(
   container: ApplicationContainer,
   user: AuthenticatedUserContext,
@@ -2003,6 +2147,7 @@ export async function executeAgentOperations(
   succeededCount: number;
   failedCount: number;
   touchedEntities: Array<{ type: string; id: string; title: string }>;
+  mutatedScopes: MutatedScope[];
 }> {
   const vi = lang === "vi";
   const tz = normalizeTimezone(meta?.timeZone ?? DEFAULT_TIMEZONE);
@@ -2576,7 +2721,8 @@ export async function executeAgentOperations(
     receiptId = receipt.id;
   }
 
-  return { items, undo, receiptId, succeededCount, failedCount, touchedEntities };
+  const mutatedScopes = deriveMutatedScopesFromUndo(undo);
+  return { items, undo, receiptId, succeededCount, failedCount, touchedEntities, mutatedScopes };
 }
 
 export async function undoAgentOperations(

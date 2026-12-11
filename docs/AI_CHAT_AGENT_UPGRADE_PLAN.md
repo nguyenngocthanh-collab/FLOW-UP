@@ -50,7 +50,7 @@ Bất kỳ phiên AI chat mới nào được giao triển khai theo tài liệu
 | **Phase 1** | Context Optimization, Rule-Based Router, Tool Subsetting & Fast-Path | Phase 0 `[x]` | `[x] Done (2026-12-11)` | Hiệu năng (↓≥50% token) + Tốc độ | `pnpm test:all` + `pnpm eval:agent` |
 | **Phase 2** | Controlled Loop, SSOT `simulate_changes`, Deterministic Planners & Hard Inputs | Phase 1 `[x]` | `[x] Done (2026-12-11)` | Độ thông minh (≥90% không xung đột) | `pnpm test:all` + `pnpm eval:agent` (+ live) |
 | **Phase 3** | End-to-End SSE Streaming, Step Status & Dev Debug Trace | Phase 1 `[x]` *(khuyến nghị sau Phase 2)* | `[x] Done (2026-12-11)` | Tốc độ cảm nhận (TTFT < 1.5s) | `pnpm test:all` + streaming tests |
-| **Phase 4** | Structured UX (`@mention`, Partial Approval, Reject-with-Reason, Quick-Replies, Optimistic Sync) | Phase 2 `[x]` & Phase 3 `[x]` | `[ ] Pending` | Độ chính xác (≥95% mention) + UX | `pnpm test:all` + UI tests |
+| **Phase 4** | Structured UX (`@mention`, Partial Approval, Reject-with-Reason, Quick-Replies, Optimistic Sync) | Phase 2 `[x]` & Phase 3 `[x]` | `[x] Done (2026-12-11)` | Độ chính xác (≥95% mention) + UX | `pnpm test:all` + UI tests |
 | **Phase 5** | Rolling Summary, Editable Durable Memory, Duration Calibration & Proactive Assistant | Phase 0–4 `[x]` | `[ ] Pending` | Bền vững dài hạn + Cá nhân hóa | `pnpm test:all` + `pnpm eval:agent` (+ live) |
 
 ---
@@ -665,3 +665,43 @@ Tôi duyệt triển khai **Phase X**. Yêu cầu bắt buộc:
   - Delta của lượt có tool-call (lời dẫn trước tool) được stream rồi bị Frontend xoá khi nhận `status` kế tiếp; `final.response.reply` luôn là nguồn chân lý.
   - `AssistantPanel` chỉ stream cho `sendPrompt` và `submitStepper`; approve/reject/undo vẫn dùng JSON endpoints. `quickReplies` / `extractedConstraints` đã có trong SSE `final` nhưng type Frontend `AgentChatResponse` chưa khai báo — Phase 4 bổ sung khi dựng Quick-Replies.
   - Trong lúc làm, `backend/eval/results/phase0-baseline.json` bị một tiến trình ngoài ghi đè (vào ~21:22, không phải từ phiên này); đã `git checkout` khôi phục bản gốc.
+
+### Phase 4 Completed (2026-12-11) — Structured Chat UX (`@mention`, Partial Approval, Reject-with-Reason, Quick-Replies & Optimistic Sync)
+- **Files Created:**
+  - `src/features/assistant/MentionPopover.tsx` (`foldVietnamese`, `detectMentionTrigger`, `filterMentionables`, component `MentionPopover` hỗ trợ tìm mờ không dấu tiếng Việt, badge loại thực thể `Mục tiêu`/`Dự án`/`Cột mốc`/`Công việc`, chọn bằng chuột hoặc bàn phím)
+  - `tests/assistant-structured-ux.test.tsx` (5 tests: `@mention` không dấu + `↑/↓/Enter/Escape` + payload `mentions`, Partial Approval checkboxes cho cả `planBlueprint` & `preview`, Reject-with-Reason → Auto Re-plan + Quick-Replies, Optimistic Approve/Undo & rollback khi HTTP 500, Targeted Refresh theo `mutatedScopes`)
+  - `backend/tests/ai-orchestration/phase4-structured-ux.test.ts` *(file test phát sinh ngoài danh sách nhằm kiểm chứng backend HTTP + DB)* (3 tests: hydrate `MentionedEntities` + nâng route khỏi `CHITCHAT_INFO`, `selectedOperationIndices` & `planFilter` giữ nguyên ràng buộc XOR SQLite, lưu `reason` vào `agent_messages` + `mutatedScopes` trên execute/approve/undo)
+  - `backend/eval/results/phase4-eval.json` (kết quả eval Phase 4; giữ nguyên `phase0-baseline.json`)
+- **Files Modified:**
+  - `backend/src/modules/ai-orchestration/agent-operations.ts` (thêm `MutatedScope`, `ApproveProposalPlanFilter`, mở rộng `AgentPreviewItem` với `opIndex`/`subItemType`/`subIndex`, thêm `filterProposalOperations` và `deriveMutatedScopesFromUndo`, trả `mutatedScopes` từ `executeAgentOperations`)
+  - `backend/src/modules/ai-orchestration/context-builder.ts` (thêm `AgentMentionRef`, `milestones`, `schedules`, `formatHydratedMentions` xuất block `MentionedEntities:` đầy đủ vào `<workspace_context>`)
+  - `backend/src/modules/ai-orchestration/universal-agent.service.ts` (nhận `mentions` trong `AgentChatTurnInput`, nâng `CHITCHAT_INFO` → `FAST_ACTION` khi có `mentions`, thêm `project` vào `planBlueprint`, trả `mutatedScopes`, nối `filterProposalOperations` vào `approveProposal`, nhận `reason` trong `rejectProposal` và lưu vào `agent_messages`)
+  - `backend/src/api/routes/ai.routes.ts` (parse `mentions` trong `parseAgentChatInput`, bỏ nhận `body.operations` và parse `selectedOperationIndices` + `planFilter` trên `/proposals/:id/approve`, nhận `reason` trên `/proposals/:id/reject`, trả `mutatedScopes` trên `/execute`, `/receipts/:id/undo`, `/undo`)
+  - `src/types/domain.ts` (thêm `MutatedScope`, `AgentMentionRef`, `AgentMentionable`, `AgentQuickReply`, `ApproveProposalPlanFilter`, `ApproveProposalRequest`, mở rộng `AgentPreviewItem`, `AgentPlanBlueprint.project`, `AgentChatResponse`)
+  - `src/lib/api.ts` (gửi `mentions` trong `AgentChatBody`, cập nhật `approveAgentProposal` dùng `ApproveProposalRequest` không gửi `operations`, `rejectAgentProposal` gửi `{ reason }`, thêm `mutatedScopes` vào return types của `approveAgentProposal`, `agentExecute`, `agentUndo`, `undoAgentReceipt`)
+  - `src/features/assistant/AgentPlanCard.tsx` (checkbox chọn/bỏ chọn từng mục cho `preview` & `planBlueprint`, hiển thị bộ đếm `Chọn X/Y`, nút Từ chối mở panel lý do nhanh `"Quá dày"` / `"Đổi ngày khác"` / `"Rút gọn bớt"` + ô nhập lý do + `"Gửi lý do để AI xếp lại"` / `"Chỉ bỏ qua"`)
+  - `src/features/assistant/AssistantPanel.tsx` (tích hợp `MentionPopover`, chip thực thể đã gắn thẻ, điều hướng bàn phím `↑/↓/Enter/Tab/Esc` không đóng drawer khi popover mở, render inline `quickReplies`, optimistic approve/reject/undo kèm rollback sạch khi lỗi, chuyển `mutatedScopes` vào `onDataMutated`)
+  - `src/app/AppLayout.tsx`, `src/app/App.tsx` (truyền `mentionables` từ state workspace và triển khai `refreshMutatedScopes` chỉ refetch đúng bảng bị thay đổi)
+  - `src/features/assistant/assistant-panel.css` (style cho popover `@mention`, mention chips, checkbox partial approval, box reject-with-reason, quick-replies, trạng thái pending)
+- **Verification Gates:**
+  - `pnpm backend:typecheck`: PASS
+  - `pnpm typecheck`: PASS
+  - `pnpm test:all`: **17/17 frontend passed** (4 files), **271/271 backend passed** (51 files passed, 1 live file skipped)
+  - `pnpm eval:agent --output=backend/eval/results/phase4-eval.json` (Tier A Offline): **80/80 (100%)** trong **3,881ms** (`<10s`), `Telemetry: 80/80`
+  - `pnpm eval:agent:live`: **chưa chạy** (chưa được yêu cầu)
+- **Phase 4 KPI vs Phase 3:**
+
+| Metric | Phase 3 | Phase 4 | Target | Ghi chú |
+| :--- | :---: | :---: | :---: | :--- |
+| Offline Eval Pass Rate | 100% (80/80) | **100%** (80/80) | Không giảm | Đạt (`mention_coref` 5/5) |
+| Avg Input Tokens / Turn | 4,884 | **4,884** | ≤ 5,024 | Không đổi (đạt, −51.40% vs P0) |
+| Avg Output Tokens / Turn | 92 | **92** | — | |
+| Avg Steps / Turn | 1.75 | **1.75** | Ổn định | |
+| Tool Validation Rate | 100% | **100%** | 100% | |
+| Regression (backend / frontend) | 268 / 12 | **271 / 17** | 100% PASS | +3 backend, +5 frontend tests |
+| `@mention` Accuracy | — | **5/5 eval + full unit/e2e hydration PASS** | ≥ 95% | Live LLM chưa đo riêng tỷ lệ thực tế trên prod |
+| `undo_triggered` rate | — | **Đo tự động qua telemetry + UI optimistic rollback** | < 10% | Chờ số liệu phiên dùng thực tế / live |
+
+- **Handoff Notes cho Phase 5:**
+  - `AssistantPanel` đã nhận `quickReplies`, `mentions` và xử lý `mutatedScopes` qua `onDataMutated`; `AgentMemoryView.tsx` hiện vẫn ở bản chỉ xem/xác nhận/xóa để Phase 5 mở rộng thành Editable Durable Memory + Capacity Editor + Proactive Banner + Rolling Summary.
+  - `approveProposal` trên route HTTP đã bỏ hoàn toàn việc đọc `body.operations`; chỉ giữ `input.operations` bị vô hiệu hóa (`void`) trong signature nội bộ của `UniversalAgentService.approveProposal` để tương thích test bảo mật BUG-5 trong `model-registry.test.ts`.

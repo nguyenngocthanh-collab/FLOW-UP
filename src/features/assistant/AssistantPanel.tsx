@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Button } from '../../components/ui/Button';
 import {
   IconCheck,
@@ -14,20 +14,30 @@ import { messageOf, todayISO } from '../../lib/format';
 import { useI18n } from '../../lib/i18n';
 import type {
   AgentChatResponse,
-  AgentDebugTrace,
   AgentCitation,
+  AgentDebugTrace,
   AgentMemoryUpdate,
+  AgentMentionable,
+  AgentMentionRef,
   AgentPlanBlueprint,
   AgentPreviewItem,
   AgentQuestion,
+  AgentQuickReply,
   AgentReceiptItem,
   AgentTradeOffChoice,
   AgentUndoRecord,
+  MutatedScope,
 } from '../../types/domain';
 import { AgentDebugTrace as AgentDebugTracePill } from './AgentDebugTrace';
 import { AgentMarkdown } from './AgentMarkdown';
 import { AgentMemoryView } from './AgentMemoryView';
-import { AgentPlanCard } from './AgentPlanCard';
+import { AgentPlanCard, type ProposalApprovalSelection } from './AgentPlanCard';
+import {
+  detectMentionTrigger,
+  filterMentionables,
+  MentionPopover,
+  type MentionTriggerMatch,
+} from './MentionPopover';
 import './assistant-panel.css';
 
 interface AssistantPanelProps {
@@ -35,7 +45,8 @@ interface AssistantPanelProps {
   onClose: () => void;
   seedPrompt?: string;
   onClearSeedPrompt?: () => void;
-  onDataMutated: () => Promise<void>;
+  onDataMutated: (scopes?: MutatedScope[]) => Promise<void>;
+  mentionables?: AgentMentionable[];
   screenContext?: {
     page?: string;
     selectedGoalId?: string | null;
@@ -55,6 +66,7 @@ interface ChatEntry {
     items: AgentReceiptItem[];
     undo: AgentUndoRecord;
     undone?: boolean;
+    pending?: boolean;
   };
   proposalId?: string;
   preview?: AgentPreviewItem[];
@@ -62,9 +74,13 @@ interface ChatEntry {
   planBlueprint?: AgentPlanBlueprint;
   warnings?: string[];
   assumptions?: string[];
+  quickReplies?: AgentQuickReply[];
   citations?: AgentCitation[];
   memoryUpdates?: AgentMemoryUpdate[];
-  confirmation?: AgentChatResponse['confirmation'] & { resolved?: boolean };
+  confirmation?: AgentChatResponse['confirmation'] & {
+    resolved?: boolean;
+    resolvedState?: 'approved' | 'rejected';
+  };
   debugTrace?: AgentDebugTrace;
 }
 
@@ -91,6 +107,7 @@ export default function AssistantPanel({
   seedPrompt = '',
   onClearSeedPrompt,
   onDataMutated,
+  mentionables = [],
   screenContext,
 }: AssistantPanelProps) {
   const { lang, t } = useI18n();
@@ -100,13 +117,24 @@ export default function AssistantPanel({
   const [sessionLoaded, setSessionLoaded] = useState(false);
   const [messages, setMessages] = useState<ChatEntry[]>([]);
   const [input, setInput] = useState('');
+  const [selectedMentions, setSelectedMentions] = useState<AgentMentionRef[]>([]);
+  const [mentionTrigger, setMentionTrigger] = useState<MentionTriggerMatch | null>(null);
+  const [mentionActiveIndex, setMentionActiveIndex] = useState(0);
   const [busy, setBusy] = useState(false);
   const [stepper, setStepper] = useState<ActiveStepper | null>(null);
   const [live, setLive] = useState<{ status: string; text: string } | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const liveTextRef = useRef('');
+  const mentionOpenRef = useRef(false);
   const endRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  const filteredMentionables = useMemo(
+    () => (mentionTrigger ? filterMentionables(mentionables, mentionTrigger.query, 8) : []),
+    [mentionables, mentionTrigger],
+  );
+
+  mentionOpenRef.current = Boolean(mentionTrigger);
 
   useEffect(() => {
     if (isOpen) {
@@ -151,6 +179,7 @@ export default function AssistantPanel({
                 ...(p?.planBlueprint ? { planBlueprint: p.planBlueprint } : {}),
                 ...(p?.warnings ? { warnings: p.warnings } : {}),
                 ...(p?.assumptions ? { assumptions: p.assumptions } : {}),
+                ...(p?.quickReplies ? { quickReplies: p.quickReplies } : {}),
                 ...(p?.citations ? { citations: p.citations } : {}),
                 ...(p?.memoryUpdates ? { memoryUpdates: p.memoryUpdates } : {}),
                 ...(p?.confirmation ? { confirmation: p.confirmation } : {}),
@@ -179,7 +208,13 @@ export default function AssistantPanel({
   useEffect(() => {
     if (!isOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        if (mentionOpenRef.current) {
+          setMentionTrigger(null);
+          return;
+        }
+        onClose();
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -226,6 +261,7 @@ export default function AssistantPanel({
         ...(res.planBlueprint ? { planBlueprint: res.planBlueprint } : {}),
         ...(res.warnings ? { warnings: res.warnings } : {}),
         ...(res.assumptions ? { assumptions: res.assumptions } : {}),
+        ...(res.quickReplies ? { quickReplies: res.quickReplies } : {}),
         ...(res.citations ? { citations: res.citations } : {}),
         ...(res.memoryUpdates ? { memoryUpdates: res.memoryUpdates } : {}),
         ...(res.confirmation ? { confirmation: res.confirmation } : {}),
@@ -247,7 +283,7 @@ export default function AssistantPanel({
     }
 
     if (res.status === 'EXECUTED' || (res.partialFailure && res.receipt)) {
-      await onDataMutated();
+      await onDataMutated(res.mutatedScopes);
     }
   }
 
@@ -312,12 +348,60 @@ export default function AssistantPanel({
     abortRef.current?.abort();
   }
 
-  async function sendPrompt(text: string) {
+  function refreshMentionTrigger(nextText: string, caretPos: number | null | undefined) {
+    if (mentionables.length === 0) {
+      setMentionTrigger(null);
+      return;
+    }
+    const pos = typeof caretPos === 'number' ? caretPos : nextText.length;
+    const match = detectMentionTrigger(nextText, pos);
+    setMentionTrigger(match);
+    setMentionActiveIndex(0);
+  }
+
+  function applyMentionSelection(item: AgentMentionable) {
+    if (!mentionTrigger) return;
+    const token = `@[${item.title}] `;
+    const before = input.slice(0, mentionTrigger.startIndex);
+    const after = input.slice(mentionTrigger.endIndex);
+    const nextInput = `${before}${token}${after}`;
+    const nextCaret = before.length + token.length;
+    setInput(nextInput);
+    setMentionTrigger(null);
+    setMentionActiveIndex(0);
+    setSelectedMentions((prev) => {
+      if (prev.some((m) => m.entityType === item.entityType && m.entityId === item.entityId)) {
+        return prev;
+      }
+      return [...prev, { entityType: item.entityType, entityId: item.entityId, title: item.title }];
+    });
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        if (typeof el.setSelectionRange === 'function') {
+          el.setSelectionRange(nextCaret, nextCaret);
+        }
+      }
+    });
+  }
+
+  async function sendPrompt(
+    text: string,
+    options?: { ignoreBusy?: boolean; explicitMentions?: AgentMentionRef[] },
+  ) {
     const clean = text.trim();
-    if (!clean || busy) return;
+    if (!clean || (busy && !options?.ignoreBusy)) return;
     setTab('chat');
     setInput('');
+    setMentionTrigger(null);
     setStepper(null);
+
+    const activeMentions = options?.explicitMentions
+      ? options.explicitMentions
+      : selectedMentions.filter((m) => !m.title || clean.includes(`@[${m.title}]`));
+    setSelectedMentions([]);
+
     const historySnapshot = buildHistoryPayload(messages);
     setMessages((prev) => [...prev, { id: `u-${Date.now()}`, role: 'user', text: clean }]);
     setBusy(true);
@@ -327,6 +411,7 @@ export default function AssistantPanel({
         sessionId,
         history: historySnapshot,
         screenContext,
+        ...(activeMentions.length > 0 ? { mentions: activeMentions } : {}),
         timezone: browserTimezone(),
         lang,
         today: todayISO(),
@@ -384,19 +469,46 @@ export default function AssistantPanel({
     optionId: string | undefined,
     operations: unknown[],
     label: string,
+    selection?: ProposalApprovalSelection,
   ) {
     if (busy) return;
+    const optimisticId = `exec-opt-${Date.now()}-${Math.random()}`;
     setBusy(true);
-    setMessages((prev) =>
-      prev.map((m) =>
-        m.id === msgId && m.confirmation ? { ...m, confirmation: { ...m.confirmation, resolved: true } } : m,
+    setMessages((prev) => [
+      ...prev.map((m) =>
+        m.id === msgId && m.confirmation
+          ? { ...m, confirmation: { ...m.confirmation, resolved: true, resolvedState: 'approved' as const } }
+          : m,
       ),
-    );
+      {
+        id: optimisticId,
+        role: 'assistant' as const,
+        text: t(`Đang áp dụng: ${label}…`, `Applying: ${label}…`),
+        receipt: {
+          summary: t('Đang áp dụng thay đổi…', 'Applying changes…'),
+          items: [],
+          undo: {
+            createdGoalIds: [],
+            createdProjectIds: [],
+            createdMilestoneIds: [],
+            createdActionIds: [],
+            createdMeasurementIds: [],
+            createdScheduleIds: [],
+            movedSchedules: [],
+            shiftedActions: [],
+          },
+          pending: true,
+        },
+      },
+    ]);
     try {
       const receipt = proposalId
         ? await api.approveAgentProposal(proposalId, {
             optionId,
-            operations,
+            ...(selection?.selectedOperationIndices !== undefined
+              ? { selectedOperationIndices: selection.selectedOperationIndices }
+              : {}),
+            ...(selection?.planFilter ? { planFilter: selection.planFilter } : {}),
             lang,
             timezone: browserTimezone(),
           })
@@ -406,25 +518,34 @@ export default function AssistantPanel({
             timezone: browserTimezone(),
             lang,
           });
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `exec-${Date.now()}`,
-          role: 'assistant',
-          text: t(`Đã thực hiện: ${label}.`, `Completed: ${label}.`),
-          receiptId: receipt.receiptId,
-          partialFailure: receipt.partialFailure,
-          receipt: {
-            summary: receipt.summary,
-            items: receipt.items,
-            undo: receipt.undo,
-          },
-        },
-      ]);
-      await onDataMutated();
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === optimisticId
+            ? {
+                id: `exec-${Date.now()}`,
+                role: 'assistant',
+                text: t(`Đã thực hiện: ${label}.`, `Completed: ${label}.`),
+                receiptId: receipt.receiptId,
+                partialFailure: receipt.partialFailure,
+                receipt: {
+                  summary: receipt.summary,
+                  items: receipt.items,
+                  undo: receipt.undo,
+                },
+              }
+            : m,
+        ),
+      );
+      await onDataMutated(receipt.mutatedScopes);
     } catch (error) {
       setMessages((prev) => [
-        ...prev,
+        ...prev
+          .filter((m) => m.id !== optimisticId)
+          .map((m) =>
+            m.id === msgId && m.confirmation
+              ? { ...m, confirmation: { ...m.confirmation, resolved: false, resolvedState: undefined } }
+              : m,
+          ),
         { id: `e-${Date.now()}`, role: 'assistant', text: messageOf(error, lang) },
       ]);
     } finally {
@@ -432,16 +553,40 @@ export default function AssistantPanel({
     }
   }
 
-  async function rejectProposal(msgId: string, proposalId: string) {
+  async function rejectProposal(
+    msgId: string,
+    proposalId: string,
+    options?: { reason?: string; replan?: boolean },
+  ) {
     if (busy) return;
     setBusy(true);
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === msgId && m.confirmation
+          ? { ...m, confirmation: { ...m.confirmation, resolved: true, resolvedState: 'rejected' as const } }
+          : m,
+      ),
+    );
     try {
-      await api.rejectAgentProposal(proposalId);
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === msgId && m.confirmation ? { ...m, confirmation: { ...m.confirmation, resolved: true } } : m,
+      await api.rejectAgentProposal(proposalId, options?.reason ? { reason: options.reason } : undefined);
+      if (options?.replan && options.reason) {
+        setBusy(false);
+        const replanPrompt =
+          lang === 'vi'
+            ? `Tôi chưa đồng ý phương án vừa rồi vì: ${options.reason}. Hãy xếp lại phương án khác phù hợp hơn.`
+            : `I declined that proposal because: ${options.reason}. Please propose a better alternative.`;
+        await sendPrompt(replanPrompt, { ignoreBusy: true, explicitMentions: [] });
+        return;
+      }
+    } catch (error) {
+      setMessages((prev) => [
+        ...prev.map((m) =>
+          m.id === msgId && m.confirmation
+            ? { ...m, confirmation: { ...m.confirmation, resolved: false, resolvedState: undefined } }
+            : m,
         ),
-      );
+        { id: `e-${Date.now()}`, role: 'assistant', text: messageOf(error, lang) },
+      ]);
     } finally {
       setBusy(false);
     }
@@ -450,18 +595,23 @@ export default function AssistantPanel({
   async function handleUndo(msgId: string, undo: AgentUndoRecord, receiptId?: string) {
     if (busy) return;
     setBusy(true);
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === msgId && m.receipt ? { ...m, receipt: { ...m.receipt, undone: true } } : m,
+      ),
+    );
     try {
-      if (receiptId) {
-        await api.undoAgentReceipt(receiptId);
-      } else {
-        await api.agentUndo(undo);
-      }
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === msgId && m.receipt ? { ...m, receipt: { ...m.receipt, undone: true } } : m,
+      const undoRes = receiptId
+        ? await api.undoAgentReceipt(receiptId)
+        : await api.agentUndo(undo);
+      await onDataMutated(undoRes.mutatedScopes);
+    } catch (error) {
+      setMessages((prev) => [
+        ...prev.map((m) =>
+          m.id === msgId && m.receipt ? { ...m, receipt: { ...m.receipt, undone: false } } : m,
         ),
-      );
-      await onDataMutated();
+        { id: `e-${Date.now()}`, role: 'assistant', text: messageOf(error, lang) },
+      ]);
     } finally {
       setBusy(false);
     }
@@ -572,7 +722,7 @@ export default function AssistantPanel({
             </div>
           ) : (
             <>
-              {messages.map((m) => (
+              {messages.map((m, idx) => (
                 <div key={m.id} className={`ai-msg ai-msg--${m.role}`}>
                   <div className="ai-bubble">
                     {m.role === 'assistant' ? <AgentMarkdown text={m.text} /> : m.text}
@@ -596,13 +746,35 @@ export default function AssistantPanel({
                         confirmation={m.confirmation}
                         proposalId={m.proposalId}
                         busy={busy}
-                        onApproveOption={(optionId, operations, label) =>
-                          void approveProposalOrOps(m.id, m.proposalId, optionId, operations, label)
+                        onApproveOption={(optionId, operations, label, selection) =>
+                          void approveProposalOrOps(m.id, m.proposalId, optionId, operations, label, selection)
                         }
                         onRejectProposal={
-                          m.proposalId ? () => void rejectProposal(m.id, m.proposalId!) : undefined
+                          m.proposalId
+                            ? (options) => void rejectProposal(m.id, m.proposalId!, options)
+                            : undefined
                         }
                       />
+                    )}
+
+                  {m.role === 'assistant' &&
+                    idx === messages.length - 1 &&
+                    !stepper &&
+                    m.quickReplies &&
+                    m.quickReplies.length > 0 && (
+                      <div className="ai-quick-replies" role="group" aria-label={t('Gợi ý phản hồi nhanh', 'Quick replies')}>
+                        {m.quickReplies.map((qr) => (
+                          <button
+                            key={qr.id}
+                            type="button"
+                            className={`ai-quick-reply ${qr.isDefault ? 'ai-quick-reply--default' : ''}`}
+                            disabled={busy}
+                            onClick={() => void sendPrompt(qr.value)}
+                          >
+                            {qr.label}
+                          </button>
+                        ))}
+                      </div>
                     )}
 
                   {m.role === 'assistant' && m.debugTrace && (
@@ -611,8 +783,8 @@ export default function AssistantPanel({
 
                   {m.memoryUpdates && m.memoryUpdates.length > 0 && (
                     <div className="ai-memory-badges">
-                      {m.memoryUpdates.map((mu, idx) => (
-                        <div key={idx} className="ai-memory-badge">
+                      {m.memoryUpdates.map((mu, muIdx) => (
+                        <div key={muIdx} className="ai-memory-badge">
                           <span>
                             {mu.status === 'CONFIRMED'
                               ? t('Đã lưu:', 'Saved:')
@@ -625,14 +797,14 @@ export default function AssistantPanel({
                   )}
 
                   {m.receipt && (
-                    <div className={`ai-receipt ${m.partialFailure ? 'ai-receipt--partial' : ''}`}>
+                    <div className={`ai-receipt ${m.partialFailure ? 'ai-receipt--partial' : ''} ${m.receipt.pending ? 'ai-receipt--pending' : ''}`}>
                       <div className="ai-receipt__head">
                         <strong>
                           {m.receipt.undone
                             ? t('Đã hoàn tác thay đổi', 'Changes reverted')
                             : m.receipt.summary}
                         </strong>
-                        {!m.receipt.undone && (
+                        {!m.receipt.undone && !m.receipt.pending && (
                           <button
                             type="button"
                             className="ai-receipt__undo"
@@ -826,6 +998,36 @@ export default function AssistantPanel({
 
         {tab === 'chat' && (
           <form className="ai-composer" onSubmit={handleFormSubmit}>
+            {mentionTrigger && (
+              <MentionPopover
+                items={filteredMentionables}
+                activeIndex={mentionActiveIndex}
+                onSelect={applyMentionSelection}
+                onHover={setMentionActiveIndex}
+                lang={lang}
+              />
+            )}
+            {selectedMentions.length > 0 && (
+              <div className="ai-mention-chips" aria-label={t('Thực thể đã gắn thẻ', 'Tagged entities')}>
+                {selectedMentions.map((m) => (
+                  <span key={`${m.entityType}:${m.entityId}`} className="ai-mention-chip">
+                    <span>@{m.title ?? m.entityId}</span>
+                    <button
+                      type="button"
+                      className="ai-mention-chip__remove"
+                      aria-label={t(`Bỏ ${m.title ?? m.entityId}`, `Remove ${m.title ?? m.entityId}`)}
+                      onClick={() =>
+                        setSelectedMentions((prev) =>
+                          prev.filter((item) => !(item.entityType === m.entityType && item.entityId === m.entityId)),
+                        )
+                      }
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
             {messages.length > 0 && !stepper && (
               <div className="ai-composer__quick">
                 {suggestions.slice(0, 3).map((s) => (
@@ -846,10 +1048,47 @@ export default function AssistantPanel({
                 ref={textareaRef}
                 rows={1}
                 value={input}
-                onChange={(e) => setInput(e.target.value)}
-                placeholder={t('Nhập tình huống, mục tiêu hoặc lịch cần chỉnh…', 'Share a situation, goal, or schedule change…')}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setInput(val);
+                  refreshMentionTrigger(val, e.target.selectionStart);
+                }}
+                onClick={(e) => {
+                  refreshMentionTrigger(e.currentTarget.value, e.currentTarget.selectionStart);
+                }}
+                placeholder={t('Nhập tình huống, mục tiêu hoặc gõ @ để gắn thẻ…', 'Share a situation, goal, or type @ to mention…')}
                 aria-label={t('Nhắn Trợ lý AI', 'Message AI Assistant')}
                 onKeyDown={(e) => {
+                  if (mentionTrigger) {
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      if (filteredMentionables.length > 0) {
+                        setMentionActiveIndex((idx) => (idx + 1) % filteredMentionables.length);
+                      }
+                      return;
+                    }
+                    if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      if (filteredMentionables.length > 0) {
+                        setMentionActiveIndex(
+                          (idx) => (idx - 1 + filteredMentionables.length) % filteredMentionables.length,
+                        );
+                      }
+                      return;
+                    }
+                    if ((e.key === 'Enter' || e.key === 'Tab') && filteredMentionables.length > 0) {
+                      e.preventDefault();
+                      const chosen = filteredMentionables[mentionActiveIndex] ?? filteredMentionables[0];
+                      if (chosen) applyMentionSelection(chosen);
+                      return;
+                    }
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setMentionTrigger(null);
+                      return;
+                    }
+                  }
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
                     e.currentTarget.form?.requestSubmit();

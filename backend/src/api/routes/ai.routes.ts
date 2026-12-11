@@ -7,11 +7,14 @@ import { AIOrchestrationError } from "../../modules/ai-orchestration/index.ts";
 import { analyzeAndPlanSchedule, type CapacitySettings } from "../../modules/planning/smart-scheduler.ts";
 import { DEFAULT_TIMEZONE, normalizeTimezone } from "../../modules/planning/timezone-utils.ts";
 import {
+  deriveMutatedScopesFromUndo,
   executeAgentOperations,
   undoAgentOperations,
   type AgentOperation,
+  type ApproveProposalPlanFilter,
   type UndoRecord,
 } from "../../modules/ai-orchestration/agent-operations.ts";
+import type { AgentMentionRef } from "../../modules/ai-orchestration/context-builder.ts";
 import type { ScreenContextInput } from "../../modules/ai-orchestration/agent-system-prompt.ts";
 import type { ThinkingKind } from "../../modules/ai-orchestration/thinking-memory.types.ts";
 
@@ -205,6 +208,27 @@ export function registerAIRoutes(router: Router): void {
           )
       : undefined;
     const screenContext = bodyObject(body?.screenContext) as ScreenContextInput | null;
+    const mentions: AgentMentionRef[] = [];
+    if (Array.isArray(body?.mentions)) {
+      const seenMentions = new Set<string>();
+      for (const raw of body.mentions) {
+        const obj = bodyObject(raw);
+        if (!obj) continue;
+        const et = obj.entityType;
+        const eid = typeof obj.entityId === "string" ? obj.entityId.trim().slice(0, 120) : "";
+        if ((et === "goal" || et === "project" || et === "milestone" || et === "action") && eid) {
+          const key = `${et}:${eid}`;
+          if (seenMentions.has(key)) continue;
+          seenMentions.add(key);
+          mentions.push({
+            entityType: et,
+            entityId: eid,
+            ...(typeof obj.title === "string" && obj.title.trim() ? { title: obj.title.trim().slice(0, 160) } : {}),
+          });
+          if (mentions.length >= 10) break;
+        }
+      }
+    }
     return {
       message: message || originalPrompt || "",
       sessionId: typeof body?.sessionId === "string" ? body.sessionId : undefined,
@@ -213,6 +237,7 @@ export function registerAIRoutes(router: Router): void {
       answers: bodyObject(body?.answers) as Record<string, string> | undefined,
       intentHint: body?.intentHint === "SCHEDULE_ADJUST" || body?.intentHint === "GOAL_PLAN" ? body.intentHint : undefined,
       screenContext: screenContext ?? undefined,
+      ...(mentions.length > 0 ? { mentions } : {}),
       timezone: typeof body?.timezone === "string" ? body.timezone : undefined,
       today: typeof body?.today === "string" ? body.today : undefined,
       lang: body?.lang === "en" ? "en" : "vi",
@@ -287,10 +312,41 @@ export function registerAIRoutes(router: Router): void {
   router.post("/api/ai/agent/proposals/:id/approve", async (ctx) => {
     const body = bodyObject(ctx.body) ?? {};
     const lang = body.lang === "en" ? "en" : "vi";
+    const selectedOperationIndices = Array.isArray(body.selectedOperationIndices)
+      ? body.selectedOperationIndices.filter((i): i is number => typeof i === "number" && Number.isInteger(i) && i >= 0)
+      : undefined;
+    const rawFilter = bodyObject(body.planFilter);
+    const planFilter: ApproveProposalPlanFilter | undefined = rawFilter
+      ? {
+          ...(typeof rawFilter.includeProject === "boolean" ? { includeProject: rawFilter.includeProject } : {}),
+          ...(Array.isArray(rawFilter.milestoneIndices)
+            ? {
+                milestoneIndices: rawFilter.milestoneIndices.filter(
+                  (i): i is number => typeof i === "number" && Number.isInteger(i) && i >= 0,
+                ),
+              }
+            : {}),
+          ...(Array.isArray(rawFilter.actionIndices)
+            ? {
+                actionIndices: rawFilter.actionIndices.filter(
+                  (i): i is number => typeof i === "number" && Number.isInteger(i) && i >= 0,
+                ),
+              }
+            : {}),
+          ...(Array.isArray(rawFilter.measurementIndices)
+            ? {
+                measurementIndices: rawFilter.measurementIndices.filter(
+                  (i): i is number => typeof i === "number" && Number.isInteger(i) && i >= 0,
+                ),
+              }
+            : {}),
+        }
+      : undefined;
     try {
       const result = await ctx.container.universalAgentService.approveProposal(ctx.user!, ctx.params.id, {
         optionId: typeof body.optionId === "string" ? body.optionId : undefined,
-        operations: Array.isArray(body.operations) ? (body.operations as AgentOperation[]) : undefined,
+        ...(selectedOperationIndices !== undefined ? { selectedOperationIndices } : {}),
+        ...(planFilter ? { planFilter } : {}),
         lang,
         timeZone: typeof body.timezone === "string" ? body.timezone : undefined,
       });
@@ -302,12 +358,14 @@ export function registerAIRoutes(router: Router): void {
   });
 
   router.post("/api/ai/agent/proposals/:id/reject", async (ctx) => {
-    const ok = ctx.container.universalAgentService.rejectProposal(ctx.user!, ctx.params.id);
+    const body = bodyObject(ctx.body);
+    const reason = typeof body?.reason === "string" ? body.reason.trim().slice(0, 500) : undefined;
+    const ok = ctx.container.universalAgentService.rejectProposal(ctx.user!, ctx.params.id, reason);
     if (!ok) {
       sendError(ctx.res, 404, "AI_PROPOSAL_NOT_FOUND", "Proposal not found.", ctx.corsOrigin);
       return;
     }
-    sendSuccess(ctx.res, { rejected: true }, 200, ctx.corsOrigin);
+    sendSuccess(ctx.res, { rejected: true, ...(reason ? { reason } : {}) }, 200, ctx.corsOrigin);
   });
 
   router.post("/api/ai/agent/execute", async (ctx) => {
@@ -338,6 +396,7 @@ export function registerAIRoutes(router: Router): void {
           summary,
           items: executed.items,
           undo: executed.undo,
+          mutatedScopes: executed.mutatedScopes,
           partialFailure: executed.failedCount > 0 || undefined,
         },
         200,
@@ -351,8 +410,14 @@ export function registerAIRoutes(router: Router): void {
 
   router.post("/api/ai/agent/receipts/:id/undo", async (ctx) => {
     try {
+      const receipt = ctx.user?.workspaceId
+        ? ctx.container.agentRepository.getReceipt(ctx.user.userId, ctx.user.workspaceId, ctx.params.id)
+        : null;
+      const mutatedScopes = receipt
+        ? deriveMutatedScopesFromUndo(receipt.undoPayload as UndoRecord)
+        : [];
       const reverted = await ctx.container.universalAgentService.undoByReceiptId(ctx.user!, ctx.params.id);
-      sendSuccess(ctx.res, { reverted }, 200, ctx.corsOrigin);
+      sendSuccess(ctx.res, { reverted, mutatedScopes }, 200, ctx.corsOrigin);
     } catch (error) {
       const msg = error instanceof Error ? error.message : "Undo failed.";
       sendError(ctx.res, 400, "AI_AGENT_UNDO_ERROR", msg, ctx.corsOrigin);
@@ -363,8 +428,15 @@ export function registerAIRoutes(router: Router): void {
     const body = bodyObject(ctx.body);
     if (typeof body?.receiptId === "string" && body.receiptId.trim()) {
       try {
-        const reverted = await ctx.container.universalAgentService.undoByReceiptId(ctx.user!, body.receiptId.trim());
-        sendSuccess(ctx.res, { reverted }, 200, ctx.corsOrigin);
+        const rid = body.receiptId.trim();
+        const receipt = ctx.user?.workspaceId
+          ? ctx.container.agentRepository.getReceipt(ctx.user.userId, ctx.user.workspaceId, rid)
+          : null;
+        const mutatedScopes = receipt
+          ? deriveMutatedScopesFromUndo(receipt.undoPayload as UndoRecord)
+          : [];
+        const reverted = await ctx.container.universalAgentService.undoByReceiptId(ctx.user!, rid);
+        sendSuccess(ctx.res, { reverted, mutatedScopes }, 200, ctx.corsOrigin);
         return;
       } catch (error) {
         const msg = error instanceof Error ? error.message : "Undo failed.";
@@ -378,8 +450,9 @@ export function registerAIRoutes(router: Router): void {
       return;
     }
     try {
+      const mutatedScopes = deriveMutatedScopesFromUndo(undo);
       const reverted = await undoAgentOperations(ctx.container, ctx.user!, undo, ctx.container.agentRepository);
-      sendSuccess(ctx.res, { reverted }, 200, ctx.corsOrigin);
+      sendSuccess(ctx.res, { reverted, mutatedScopes }, 200, ctx.corsOrigin);
     } catch (error) {
       const msg = error instanceof Error ? error.message : "Undo failed.";
       sendError(ctx.res, 500, "AI_AGENT_UNDO_ERROR", msg, ctx.corsOrigin);

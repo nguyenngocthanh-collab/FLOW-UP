@@ -31,11 +31,13 @@ import { useI18n } from '../lib/i18n';
 import type {
   Action,
   ActionPriority,
+  AgentMentionable,
   Execution,
   Goal,
   Measurement,
   MeasurementRecord,
   Milestone,
+  MutatedScope,
   ProgressSummary,
   Project,
   Schedule,
@@ -316,6 +318,109 @@ export function App() {
     ).length;
     return overdue + dueToday;
   }, [actions]);
+
+  const mentionables = useMemo<AgentMentionable[]>(() => {
+    const list: AgentMentionable[] = [];
+    for (const g of goals) {
+      if (!g.archivedAt && g.status !== 'ARCHIVED') {
+        list.push({
+          entityType: 'goal',
+          entityId: g.id,
+          title: g.title,
+          subtitle: g.targetDate ?? undefined,
+        });
+      }
+    }
+    for (const p of projects) {
+      if (!p.archivedAt && p.status !== 'ARCHIVED') {
+        list.push({
+          entityType: 'project',
+          entityId: p.id,
+          title: p.name,
+          subtitle: p.deadline ?? undefined,
+        });
+      }
+    }
+    for (const m of milestones) {
+      list.push({
+        entityType: 'milestone',
+        entityId: m.id,
+        title: m.title,
+        subtitle: m.targetDate ?? undefined,
+      });
+    }
+    for (const a of actions) {
+      if (!a.archivedAt && a.status !== 'CANCELLED') {
+        list.push({
+          entityType: 'action',
+          entityId: a.id,
+          title: a.title,
+          subtitle: a.dueDate ?? undefined,
+        });
+      }
+    }
+    return list;
+  }, [goals, projects, milestones, actions]);
+
+  const refreshMutatedScopes = useCallback(
+    async (scopes?: MutatedScope[]) => {
+      if (!scopes || scopes.length === 0) {
+        await loadBase();
+        setScheduleRefresh((v) => v + 1);
+        setMeasurementRefresh((v) => v + 1);
+        return;
+      }
+      const unique = new Set(scopes);
+      const tasks: Array<Promise<void>> = [];
+
+      if (unique.has('goals')) {
+        tasks.push(
+          api.goals().then((nextGoals) => {
+            setGoals(nextGoals);
+            setSelectedGoal((current) =>
+              current ? (nextGoals.find((item) => item.id === current.id) ?? null) : null,
+            );
+          }),
+        );
+      }
+      if (unique.has('projects')) {
+        tasks.push(
+          api.projects().then((nextProjects) => {
+            setProjects(nextProjects);
+            setSelectedProject((current) =>
+              current ? (nextProjects.find((item) => item.id === current.id) ?? null) : null,
+            );
+          }),
+        );
+      }
+      if (unique.has('milestones')) {
+        tasks.push(
+          api.allMilestones().then((nextMilestones) => {
+            setMilestones(nextMilestones);
+          }),
+        );
+      }
+      if (unique.has('actions')) {
+        tasks.push(
+          api.allActions().then((nextActions) => {
+            setActions(nextActions);
+            setActionsLoaded(true);
+            setActionsLoadError(false);
+          }),
+        );
+      }
+      if (tasks.length > 0) {
+        await Promise.all(tasks);
+      }
+      if (unique.has('schedules')) {
+        setScheduleRefresh((v) => v + 1);
+      }
+      if (unique.has('measurements')) {
+        setMeasurementRefresh((v) => v + 1);
+      }
+    },
+    [loadBase],
+  );
 
   function openAIWithPrompt(prompt = '') {
     setAiSeedPrompt(prompt);
@@ -686,11 +791,8 @@ export function App() {
         setIsAIOpen={setIsAIOpen}
         aiSeedPrompt={aiSeedPrompt}
         onClearAISeedPrompt={() => setAiSeedPrompt('')}
-        onAIDataMutated={async () => {
-          await loadBase();
-          setScheduleRefresh((v) => v + 1);
-          setMeasurementRefresh((v) => v + 1);
-        }}
+        onAIDataMutated={refreshMutatedScopes}
+        mentionables={mentionables}
         screenContext={{
           page,
           selectedGoalId: selectedGoal?.id ?? null,

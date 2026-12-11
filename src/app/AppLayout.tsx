@@ -5,7 +5,7 @@ import { Toast } from '../components/ui/Toast';
 import AssistantPanel from '../features/assistant/AssistantPanel';
 import type { Notice } from '../hooks/useNotice';
 import { useI18n } from '../lib/i18n';
-import type { UserContext, Workspace } from '../types/domain';
+import type { AgentMentionable, MutatedScope, UserContext, Workspace } from '../types/domain';
 import { getPageTitle, type Page } from './navigation';
 
 interface AppLayoutProps {
@@ -19,7 +19,8 @@ interface AppLayoutProps {
   setIsAIOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
   aiSeedPrompt: string;
   onClearAISeedPrompt: () => void;
-  onAIDataMutated: () => Promise<void>;
+  onAIDataMutated: (scopes?: MutatedScope[]) => Promise<void>;
+  mentionables?: AgentMentionable[];
   screenContext?: {
     page: Page;
     selectedGoalId: string | null;
@@ -45,6 +46,7 @@ export function AppLayout({
   aiSeedPrompt,
   onClearAISeedPrompt,
   onAIDataMutated,
+  mentionables,
   screenContext,
   notice,
   onDismissNotice,
@@ -108,6 +110,7 @@ export function AppLayout({
           seedPrompt={aiSeedPrompt}
           onClearSeedPrompt={onClearAISeedPrompt}
           onDataMutated={onAIDataMutated}
+          mentionables={mentionables}
           screenContext={screenContext}
         />
       )}

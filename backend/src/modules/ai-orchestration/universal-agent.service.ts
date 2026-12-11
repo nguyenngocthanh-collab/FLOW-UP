@@ -28,14 +28,18 @@ import {
 } from "../planning/timezone-utils.ts";
 import { getAgentConfig, type AgentModelRole } from "./agent-config.ts";
 import {
+  deriveMutatedScopesFromUndo,
   evaluateOperationBatch,
   evaluatePlannedOperations,
   executeAgentOperations,
+  filterProposalOperations,
   toolCallToOperations,
   undoAgentOperations,
   type AgentOperation,
   type AgentPreviewItem,
   type AgentReceiptItem,
+  type ApproveProposalPlanFilter,
+  type MutatedScope,
   type PlanBlueprintMeta,
   type TradeOffChoice,
   type UndoRecord,
@@ -63,7 +67,8 @@ import { routeAgentTurn, type AgentRouteKind } from "./agent-router.ts";
 import { isRecord, scoreTitleMatch, validateAskUserArgs, type AskQuestionItem } from "./agent-schema.ts";
 import { buildStaticSystemPrompt, type ScreenContextInput } from "./agent-system-prompt.ts";
 import { getToolDeclarationsForRoute, getToolNamesForRoute, READ_ONLY_TOOL_NAMES } from "./agent-tools.ts";
-import { buildTurnContextBlock } from "./context-builder.ts";
+import { buildTurnContextBlock, type AgentMentionRef } from "./context-builder.ts";
+export type { AgentMentionRef, ApproveProposalPlanFilter, MutatedScope };
 import {
   AgentModelRegistry,
   LLMProviderError,
@@ -88,6 +93,7 @@ export interface AgentChatTurnInput {
   originalPrompt?: string;
   intentHint?: "SCHEDULE_ADJUST" | "GOAL_PLAN";
   screenContext?: ScreenContextInput;
+  mentions?: AgentMentionRef[];
   timezone?: string;
   today?: string;
   lang?: "vi" | "en";
@@ -123,6 +129,7 @@ export interface AgentChatResponse {
   preview?: AgentPreviewItem[];
   choices?: TradeOffChoice[];
   planBlueprint?: PlanBlueprintMeta & {
+    project?: { name: string; description?: string; deadline?: string | null };
     milestones?: Array<{ title: string; targetDate?: string | null; completionCriteria?: string }>;
     measurements?: Array<{ label: string; valueType: string; unit?: string | null; targetValue?: unknown }>;
     actions?: Array<{ title: string; priority?: string; dueDate?: string | null; estimatedDurationMinutes?: number }>;
@@ -131,6 +138,7 @@ export interface AgentChatResponse {
   assumptions?: string[];
   quickReplies?: AgentQuickReply[];
   extractedConstraints?: ExtractedConstraints;
+  mutatedScopes?: MutatedScope[];
   debugTrace?: AgentDebugTrace;
   citations?: GroundedCitation[];
   memoryUpdates?: Array<{
@@ -349,6 +357,10 @@ export class UniversalAgentService {
 
     let activeRoute: AgentRouteKind = routeDecision.route;
     let activeRole: AgentModelRole = routeDecision.modelRole;
+    if (input.mentions && input.mentions.length > 0 && activeRoute === "CHITCHAT_INFO") {
+      activeRoute = "FAST_ACTION";
+      activeRole = "fast_action";
+    }
     let escalated = false;
     let activeClient: LLMJsonClient = llmClient ?? this.modelRegistry.getClient(activeRole);
     let activeRoleSpec = cfg.roles[activeRole];
@@ -547,12 +559,15 @@ export class UniversalAgentService {
             today,
             timezone: timeZone,
             screenContext: input.screenContext,
+            mentions: input.mentions,
             capacity: wsState.capacity,
             workingMemory: session.workingMemory,
             relevantMemory,
             goals: wsState.reality.goals,
             projects: wsState.reality.projects,
+            milestones: wsState.reality.milestones,
             actions: wsState.reality.actions,
+            schedules: wsState.reality.schedules,
             workspaceCounts: {
               goals: wsState.reality.goals.length,
               projects: wsState.reality.projects.length,
@@ -1425,6 +1440,7 @@ export class UniversalAgentService {
             estimatedCosts: effectiveTreeOp.meta?.estimatedCosts,
             risks: effectiveTreeOp.meta?.risks,
             assumptions: Array.from(new Set([...(effectiveTreeOp.meta?.assumptions ?? []), ...effectiveAssumptions])),
+            project: effectiveTreeOp.project,
             milestones: effectiveTreeOp.milestones,
             measurements: effectiveTreeOp.measurements,
             actions: effectiveTreeOp.actions,
@@ -1583,6 +1599,7 @@ export class UniversalAgentService {
         reply,
         partialFailure: hasFailures || undefined,
         receiptId: executed.receiptId,
+        mutatedScopes: executed.mutatedScopes.length ? executed.mutatedScopes : undefined,
         receipt:
           executed.succeededCount > 0
             ? {
@@ -2050,13 +2067,22 @@ export class UniversalAgentService {
   async approveProposal(
     user: AuthenticatedUserContext,
     proposalId: string,
-    input: { optionId?: string; operations?: AgentOperation[]; lang?: "vi" | "en"; timeZone?: string },
+    input: {
+      optionId?: string;
+      selectedOperationIndices?: number[];
+      planFilter?: ApproveProposalPlanFilter;
+      /** @deprecated Ignored on server for security (BUG-5). */
+      operations?: AgentOperation[];
+      lang?: "vi" | "en";
+      timeZone?: string;
+    },
   ): Promise<{
     proposalId: string;
     receiptId?: string;
     summary: string;
     items: AgentReceiptItem[];
     undo: UndoRecord;
+    mutatedScopes: MutatedScope[];
     partialFailure?: boolean;
   }> {
     if (!user.workspaceId) throw new Error("Workspace context is required.");
@@ -2072,10 +2098,15 @@ export class UniversalAgentService {
     if (input.optionId && !chosenOption) {
       throw new Error(`Proposal option "${input.optionId}" not found.`);
     }
-    const opsToRun = (chosenOption?.operations ?? []) as AgentOperation[];
-    if (!opsToRun.length) throw new Error("No operations found on selected option.");
+    const baseOps = (chosenOption?.operations ?? []) as AgentOperation[];
+    if (!baseOps.length) throw new Error("No operations found on selected option.");
 
     const lang = input.lang === "en" ? "en" : "vi";
+    const opsToRun = filterProposalOperations(baseOps, {
+      selectedOperationIndices: input.selectedOperationIndices,
+      planFilter: input.planFilter,
+      lang,
+    });
     const timeZone = normalizeTimezone(input.timeZone ?? DEFAULT_TIMEZONE);
     const executed = await executeAgentOperations(this.container, user, opsToRun, lang, {
       timeZone,
@@ -2131,23 +2162,29 @@ export class UniversalAgentService {
       summary,
       items: executed.items,
       undo: executed.undo,
+      mutatedScopes: executed.mutatedScopes,
       partialFailure: executed.failedCount > 0 || undefined,
     };
   }
 
-  rejectProposal(user: AuthenticatedUserContext, proposalId: string): boolean {
+  rejectProposal(user: AuthenticatedUserContext, proposalId: string, reason?: string): boolean {
     if (!user.workspaceId) return false;
     const existing = this.agentRepo.getProposal(user.userId, user.workspaceId, proposalId);
     if (!existing || existing.status !== "PENDING") return false;
     const updated = this.agentRepo.updateProposalStatus(user.userId, user.workspaceId, proposalId, "REJECTED");
+    const trimmedReason = typeof reason === "string" ? reason.trim().slice(0, 500) : "";
     if (updated?.sessionId) {
+      const contentText = trimmedReason
+        ? `Người dùng đã từ chối đề xuất "${updated.title ?? updated.id}" với lý do: ${trimmedReason}.`
+        : `Người dùng đã từ chối đề xuất "${updated.title ?? updated.id}".`;
       this.agentRepo.appendMessage(
         updated.sessionId,
         "system",
-        `Người dùng đã từ chối đề xuất "${updated.title ?? updated.id}".`,
+        contentText,
         {
           event: "PROPOSAL_REJECTED",
           proposalId: updated.id,
+          ...(trimmedReason ? { reason: trimmedReason } : {}),
         },
       );
     }

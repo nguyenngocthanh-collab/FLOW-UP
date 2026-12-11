@@ -309,10 +309,56 @@ export interface AgentUndoRecord {
   shiftedActions: Array<{ actionId: string; dueDate: string | null; scheduledDate: string | null }>;
 }
 
+export type MutatedScope =
+  | 'goals'
+  | 'projects'
+  | 'milestones'
+  | 'actions'
+  | 'schedules'
+  | 'measurements';
+
+export interface AgentMentionRef {
+  entityType: 'goal' | 'project' | 'milestone' | 'action';
+  entityId: string;
+  title?: string;
+}
+
+export interface AgentMentionable {
+  entityType: 'goal' | 'project' | 'milestone' | 'action';
+  entityId: string;
+  title: string;
+  subtitle?: string;
+}
+
+export interface AgentQuickReply {
+  id: string;
+  label: string;
+  value: string;
+  isDefault?: boolean;
+}
+
+export interface ApproveProposalPlanFilter {
+  includeProject?: boolean;
+  milestoneIndices?: number[];
+  actionIndices?: number[];
+  measurementIndices?: number[];
+}
+
+export interface ApproveProposalRequest {
+  optionId?: string;
+  selectedOperationIndices?: number[];
+  planFilter?: ApproveProposalPlanFilter;
+  lang?: 'vi' | 'en';
+  timezone?: string;
+}
+
 export interface AgentPreviewItem {
   actionLabel: string;
   targetTitle: string;
   impact?: string;
+  opIndex?: number;
+  subItemType?: 'goal' | 'project' | 'milestone' | 'action' | 'measurement';
+  subIndex?: number;
 }
 
 export interface AgentTradeOffChoice {
@@ -332,6 +378,7 @@ export interface AgentPlanBlueprint {
   estimatedCosts?: string[];
   risks?: Array<{ risk: string; mitigation: string }>;
   assumptions?: string[];
+  project?: { name: string; description?: string; deadline?: string | null };
   milestones?: Array<{ title: string; targetDate?: string | null; completionCriteria?: string }>;
   measurements?: Array<{ label: string; valueType: string; unit?: string | null; targetValue?: unknown }>;
   actions?: Array<{ title: string; priority?: string; dueDate?: string | null; estimatedDurationMinutes?: number }>;
@@ -427,6 +474,9 @@ export interface AgentChatResponse {
   planBlueprint?: AgentPlanBlueprint;
   warnings?: string[];
   assumptions?: string[];
+  quickReplies?: AgentQuickReply[];
+  extractedConstraints?: Record<string, unknown>;
+  mutatedScopes?: MutatedScope[];
   citations?: AgentCitation[];
   memoryUpdates?: AgentMemoryUpdate[];
   capacitySummary?: {

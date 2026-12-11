@@ -3,12 +3,14 @@ import type {
   ActionPriority,
   ActionStatus,
   AgentChatResponse,
+  AgentMentionRef,
   AgentReceiptItem,
   AgentRouteKind,
   AgentUndoRecord,
   AIClarification,
   AIFeasibility,
   AIProposal,
+  ApproveProposalRequest,
   CapacityProfileDTO,
   DailyPlan,
   Execution,
@@ -18,6 +20,7 @@ import type {
   Measurement,
   MeasurementRecord,
   Milestone,
+  MutatedScope,
   ProgressSummary,
   Project,
   ProjectStatus,
@@ -35,6 +38,9 @@ export type {
   ActionPriority,
   ActionStatus,
   AgentChatResponse,
+  AgentMentionable,
+  AgentMentionRef,
+  AgentQuickReply,
   AgentReceiptItem,
   AgentRouteKind,
   AgentUndoRecord,
@@ -42,6 +48,8 @@ export type {
   AIFeasibility,
   AIProposal,
   AIProposalItem,
+  ApproveProposalPlanFilter,
+  ApproveProposalRequest,
   CapacityProfileDTO,
   DailyPlan,
   Execution,
@@ -51,6 +59,7 @@ export type {
   Measurement,
   MeasurementRecord,
   Milestone,
+  MutatedScope,
   ProgressSummary,
   Project,
   ProjectStatus,
@@ -170,6 +179,7 @@ export type AgentChatBody = {
     selectedProjectId?: string | null;
     planningDate?: string | null;
   };
+  mentions?: AgentMentionRef[];
   timezone?: string;
   lang?: 'vi' | 'en';
   today?: string;
@@ -560,7 +570,7 @@ export const api = {
     }>(`/api/ai/agent/sessions/${encodeURIComponent(id)}`),
   approveAgentProposal: (
     proposalId: string,
-    body: { optionId?: string; operations?: unknown[]; lang?: 'vi' | 'en'; timezone?: string },
+    body: ApproveProposalRequest,
   ) =>
     post<{
       proposalId: string;
@@ -568,22 +578,32 @@ export const api = {
       summary: string;
       items: AgentReceiptItem[];
       undo: AgentUndoRecord;
+      mutatedScopes?: MutatedScope[];
       partialFailure?: boolean;
     }>(`/api/ai/agent/proposals/${encodeURIComponent(proposalId)}/approve`, body),
-  rejectAgentProposal: (proposalId: string) =>
-    post<{ rejected: boolean }>(`/api/ai/agent/proposals/${encodeURIComponent(proposalId)}/reject`),
-  agentExecute: (body: { operations: unknown[]; sessionId?: string; timezone?: string; lang?: 'vi' | 'en' }) =>
-    post<{ receiptId?: string; summary: string; items: AgentReceiptItem[]; undo: AgentUndoRecord; partialFailure?: boolean }>(
-      '/api/ai/agent/execute',
-      body,
+  rejectAgentProposal: (proposalId: string, body?: { reason?: string }) =>
+    post<{ rejected: boolean; reason?: string }>(
+      `/api/ai/agent/proposals/${encodeURIComponent(proposalId)}/reject`,
+      body ?? {},
     ),
+  agentExecute: (body: { operations: unknown[]; sessionId?: string; timezone?: string; lang?: 'vi' | 'en' }) =>
+    post<{
+      receiptId?: string;
+      summary: string;
+      items: AgentReceiptItem[];
+      undo: AgentUndoRecord;
+      mutatedScopes?: MutatedScope[];
+      partialFailure?: boolean;
+    }>('/api/ai/agent/execute', body),
   agentUndo: (undoOrReceipt: AgentUndoRecord | { receiptId: string }) =>
-    post<{ reverted: number }>(
+    post<{ reverted: number; mutatedScopes?: MutatedScope[] }>(
       '/api/ai/agent/undo',
       'receiptId' in undoOrReceipt ? { receiptId: undoOrReceipt.receiptId } : { undo: undoOrReceipt },
     ),
   undoAgentReceipt: (receiptId: string) =>
-    post<{ reverted: number }>(`/api/ai/agent/receipts/${encodeURIComponent(receiptId)}/undo`),
+    post<{ reverted: number; mutatedScopes?: MutatedScope[] }>(
+      `/api/ai/agent/receipts/${encodeURIComponent(receiptId)}/undo`,
+    ),
   listMemory: (kind?: ThinkingRecordDTO['kind']) =>
     get<ThinkingRecordDTO[]>(`/api/ai/memory${kind ? `?kind=${encodeURIComponent(kind)}` : ''}`),
   saveMemory: (body: {
