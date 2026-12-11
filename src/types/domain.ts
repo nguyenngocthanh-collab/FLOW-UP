@@ -376,7 +376,34 @@ export interface CapacityProfileDTO {
   calibrationReasons: string[];
 }
 
+export type AgentRouteKind =
+  | 'CHITCHAT_INFO'
+  | 'FAST_ACTION'
+  | 'PLANNER'
+  | 'EMOTIONAL_SUPPORT';
+
+export interface AgentDebugTrace {
+  requestId: string;
+  route: AgentRouteKind;
+  model: string;
+  thinkingBudget: number;
+  ttftMs: number | null;
+  totalLatencyMs: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  stepCount: number;
+  escalated: boolean;
+  toolsCalled: Array<{
+    name: string;
+    durationMs: number;
+    cached: boolean;
+    ok: boolean;
+  }>;
+}
+
 export interface AgentChatResponse {
+  debugTrace?: AgentDebugTrace;
   status: 'OUT_OF_SCOPE' | 'ASK_QUESTIONS' | 'EXECUTED' | 'NEEDS_CONFIRMATION' | 'INFO';
   reply: string;
   intent: 'SCHEDULE_ADJUST' | 'GOAL_PLAN' | 'WORKSPACE_SUMMARY' | 'OUT_OF_SCOPE' | 'UNIVERSAL';

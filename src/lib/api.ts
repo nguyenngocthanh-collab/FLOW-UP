@@ -4,6 +4,7 @@ import type {
   ActionStatus,
   AgentChatResponse,
   AgentReceiptItem,
+  AgentRouteKind,
   AgentUndoRecord,
   AIClarification,
   AIFeasibility,
@@ -35,6 +36,7 @@ export type {
   ActionStatus,
   AgentChatResponse,
   AgentReceiptItem,
+  AgentRouteKind,
   AgentUndoRecord,
   AIClarification,
   AIFeasibility,
@@ -140,6 +142,144 @@ async function request<T>(
     );
   }
   return result.data as T;
+}
+
+export interface AgentStreamCallbacks {
+  onMeta?: (data: {
+    requestId: string;
+    sessionId: string;
+    route: AgentRouteKind;
+    model: string;
+  }) => void;
+  onStatus?: (data: { step: string; label: string }) => void;
+  onDelta?: (text: string) => void;
+  onFinal?: (response: AgentChatResponse) => void;
+  onError?: (error: { code: string; message: string }) => void;
+}
+
+export type AgentChatBody = {
+  message: string;
+  sessionId?: string;
+  history?: Array<{ role: 'user' | 'assistant'; text: string }>;
+  originalPrompt?: string;
+  answers?: Record<string, string>;
+  intentHint?: 'SCHEDULE_ADJUST' | 'GOAL_PLAN';
+  screenContext?: {
+    page?: string;
+    selectedGoalId?: string | null;
+    selectedProjectId?: string | null;
+    planningDate?: string | null;
+  };
+  timezone?: string;
+  lang?: 'vi' | 'en';
+  today?: string;
+};
+
+/** Parses one SSE frame (text between blank lines) into event + JSON data. */
+export function parseSseFrame(
+  frame: string,
+): { event: string; data: unknown } | null {
+  let event = 'message';
+  const dataLines: string[] = [];
+  for (const rawLine of frame.split('\n')) {
+    const line = rawLine.replace(/\r$/, '');
+    if (line.startsWith('event:')) event = line.slice(6).trim();
+    else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
+  }
+  if (dataLines.length === 0) return null;
+  try {
+    return { event, data: JSON.parse(dataLines.join('\n')) };
+  } catch {
+    return null;
+  }
+}
+
+async function agentChatStream(
+  body: AgentChatBody,
+  callbacks: AgentStreamCallbacks,
+  signal?: AbortSignal,
+): Promise<void> {
+  const headers: Record<string, string> = {
+    Accept: 'text/event-stream',
+    'Content-Type': 'application/json',
+  };
+  const token = getStoredToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const workspaceId = getStoredWorkspaceId();
+  if (workspaceId) headers['X-Workspace-Id'] = workspaceId;
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}/api/ai/agent/chat/stream`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal,
+    });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new ApiError(
+      'Could not reach FLOW-UP. Check that the backend is running.',
+      'NETWORK_ERROR',
+      0,
+    );
+  }
+  if (!response.ok || !response.body) {
+    let message = `Request failed (${response.status}).`;
+    let code = 'REQUEST_FAILED';
+    try {
+      const json = (await response.json()) as {
+        error?: { code?: string; message?: string };
+      };
+      message = json.error?.message ?? message;
+      code = json.error?.code ?? code;
+    } catch {
+      /* non-JSON error body */
+    }
+    if (response.status === 401) clearToken();
+    throw new ApiError(message, code, response.status);
+  }
+
+  const dispatch = (frame: string) => {
+    const parsed = parseSseFrame(frame);
+    if (!parsed) return;
+    const data = parsed.data as Record<string, unknown>;
+    switch (parsed.event) {
+      case 'meta':
+        callbacks.onMeta?.(
+          data as unknown as Parameters<NonNullable<AgentStreamCallbacks['onMeta']>>[0],
+        );
+        break;
+      case 'status':
+        callbacks.onStatus?.(data as { step: string; label: string });
+        break;
+      case 'delta':
+        if (typeof data.text === 'string') callbacks.onDelta?.(data.text);
+        break;
+      case 'final':
+        callbacks.onFinal?.(data.response as AgentChatResponse);
+        break;
+      case 'error':
+        callbacks.onError?.(data as { code: string; message: string });
+        break;
+    }
+  };
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+    let sep: number;
+    while ((sep = buffer.indexOf('\n\n')) >= 0) {
+      const frame = buffer.slice(0, sep);
+      buffer = buffer.slice(sep + 2);
+      dispatch(frame);
+    }
+  }
+  if (buffer.trim()) dispatch(buffer);
 }
 
 const get = <T>(path: string) => request<T>(path);
@@ -408,23 +548,9 @@ export const api = {
       '/api/ai/smart-schedule/apply',
       body,
     ),
-  agentChat: (body: {
-    message: string;
-    sessionId?: string;
-    history?: Array<{ role: 'user' | 'assistant'; text: string }>;
-    originalPrompt?: string;
-    answers?: Record<string, string>;
-    intentHint?: 'SCHEDULE_ADJUST' | 'GOAL_PLAN';
-    screenContext?: {
-      page?: string;
-      selectedGoalId?: string | null;
-      selectedProjectId?: string | null;
-      planningDate?: string | null;
-    };
-    timezone?: string;
-    lang?: 'vi' | 'en';
-    today?: string;
-  }) => post<AgentChatResponse>('/api/ai/agent/chat', body),
+  agentChat: (body: AgentChatBody) =>
+    post<AgentChatResponse>('/api/ai/agent/chat', body),
+  agentChatStream,
   agentSessions: () =>
     get<Array<{ id: string; title: string | null; updatedAt: string }>>('/api/ai/agent/sessions'),
   agentSession: (id: string) =>

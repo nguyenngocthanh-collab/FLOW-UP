@@ -6,6 +6,13 @@ import { PlanningCalendar } from '../src/features/planning/PlanningCalendar';
 import { I18nProvider } from '../src/lib/i18n';
 import { ThemeProvider } from '../src/lib/theme';
 
+function sseFinalResponse(response: unknown): Response {
+  const frames =
+    'event: status\ndata: {"step":"thinking","label":"Đang suy nghĩ..."}\n\n' +
+    `event: final\ndata: ${JSON.stringify({ response })}\n\n`;
+  return new Response(frames, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+}
+
 function renderWithProviders(ui: ReactNode) {
   return render(
     <ThemeProvider>
@@ -149,7 +156,7 @@ describe('FLOW-UP application (Ultra-clean VI default + Scoped AI Drawer)', () =
       if (url.endsWith('/api/auth/session')) data = { user: { userId: 'user-1', email: 'person@example.com', isAuthenticated: true } };
       else if (url.endsWith('/api/workspaces')) data = [{ id: 'ws-1', userId: 'user-1', name: 'Cá nhân', createdAt: '', updatedAt: '' }];
       else if (url.endsWith('/api/workspaces/overview')) data = { workspace: { id: 'ws-1', userId: 'user-1', name: 'Cá nhân', createdAt: '', updatedAt: '' }, projects: [], goalSummary: null };
-      else if (url.endsWith('/api/ai/agent/chat') && method === 'POST') {
+      else if (url.endsWith('/api/ai/agent/chat/stream') && method === 'POST') {
         chatTurn += 1;
         if (chatTurn === 1) {
           data = {
@@ -198,6 +205,7 @@ describe('FLOW-UP application (Ultra-clean VI default + Scoped AI Drawer)', () =
       } else if (url.endsWith('/api/ai/agent/undo') && method === 'POST') {
         data = { undone: true };
       }
+      if (url.endsWith('/api/ai/agent/chat/stream')) return sseFinalResponse(data);
       return { ok: true, status: 200, json: async () => ({ success: true, data }) };
     }));
 
@@ -323,7 +331,7 @@ describe('FLOW-UP application (Ultra-clean VI default + Scoped AI Drawer)', () =
         data = [{ id: 'ws-1', userId: 'user-1', name: 'Cá nhân', createdAt: '', updatedAt: '' }];
       } else if (url.endsWith('/api/workspaces/overview')) {
         data = { workspace: { id: 'ws-1', userId: 'user-1', name: 'Cá nhân', createdAt: '', updatedAt: '' }, projects: [], goalSummary: null };
-      } else if (url.endsWith('/api/ai/agent/chat') && method === 'POST') {
+      } else if (url.endsWith('/api/ai/agent/chat/stream') && method === 'POST') {
         chatPayloadSeen = JSON.parse(String(init?.body)) as Record<string, unknown>;
         data = {
           status: 'NEEDS_CONFIRMATION',
@@ -418,6 +426,7 @@ describe('FLOW-UP application (Ultra-clean VI default + Scoped AI Drawer)', () =
           calibrationReasons: ['Phát hiện 3 lần dời lịch gần đây.'],
         };
       }
+      if (url.endsWith('/api/ai/agent/chat/stream')) return sseFinalResponse(data);
       return { ok: true, status: 200, json: async () => ({ success: true, data }) };
     }));
 

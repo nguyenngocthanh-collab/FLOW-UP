@@ -49,7 +49,7 @@ Bất kỳ phiên AI chat mới nào được giao triển khai theo tài liệu
 | **Phase 0** | Core Bug Fixes, Role-Based Model Registry & Eval/Telemetry Baseline | Không | `[x] Done (2026-12-11)` | Độ tin cậy + Đo lường + Chi phí | `pnpm test:all` + `pnpm eval:agent` |
 | **Phase 1** | Context Optimization, Rule-Based Router, Tool Subsetting & Fast-Path | Phase 0 `[x]` | `[x] Done (2026-12-11)` | Hiệu năng (↓≥50% token) + Tốc độ | `pnpm test:all` + `pnpm eval:agent` |
 | **Phase 2** | Controlled Loop, SSOT `simulate_changes`, Deterministic Planners & Hard Inputs | Phase 1 `[x]` | `[x] Done (2026-12-11)` | Độ thông minh (≥90% không xung đột) | `pnpm test:all` + `pnpm eval:agent` (+ live) |
-| **Phase 3** | End-to-End SSE Streaming, Step Status & Dev Debug Trace | Phase 1 `[x]` *(khuyến nghị sau Phase 2)* | `[ ] Pending` | Tốc độ cảm nhận (TTFT < 1.5s) | `pnpm test:all` + streaming tests |
+| **Phase 3** | End-to-End SSE Streaming, Step Status & Dev Debug Trace | Phase 1 `[x]` *(khuyến nghị sau Phase 2)* | `[x] Done (2026-12-11)` | Tốc độ cảm nhận (TTFT < 1.5s) | `pnpm test:all` + streaming tests |
 | **Phase 4** | Structured UX (`@mention`, Partial Approval, Reject-with-Reason, Quick-Replies, Optimistic Sync) | Phase 2 `[x]` & Phase 3 `[x]` | `[ ] Pending` | Độ chính xác (≥95% mention) + UX | `pnpm test:all` + UI tests |
 | **Phase 5** | Rolling Summary, Editable Durable Memory, Duration Calibration & Proactive Assistant | Phase 0–4 `[x]` | `[ ] Pending` | Bền vững dài hạn + Cá nhân hóa | `pnpm test:all` + `pnpm eval:agent` (+ live) |
 
@@ -624,3 +624,44 @@ Tôi duyệt triển khai **Phase X**. Yêu cầu bắt buộc:
 - **Handoff Notes cho Phase 3:**
   - `AgentChatResponse` đã mở rộng sẵn `quickReplies?: AgentQuickReply[]` và `extractedConstraints?: ExtractedConstraints` để Phase 3/4 tiêu thụ trực tiếp trên Frontend và SSE `final` payload.
   - Có thể chạy thêm `pnpm eval:agent:live` nếu muốn đo hiệu năng real LLM (`TTFT`, `cachedTokens`, tỷ lệ không xung đột thực tế với Gemini) trước/trong Phase 3.
+
+
+### Phase 3 Completed (2026-12-11) — End-to-End SSE Streaming, Step Status & Dev Debug Trace
+- **Files Created:**
+  - `backend/src/modules/ai-orchestration/agent-stream.types.ts` (`AgentDebugTrace`, `AgentStreamEvent`, `AgentTurnStreamOptions`, `isAgentDebugTraceEnabled`, `getToolStatusLabel` VI/EN)
+  - `backend/tests/ai-orchestration/agent-streaming.test.ts` (11 tests: Gemini/OpenAI-compat streaming, no-retry-after-emit, abort, SSE helpers, `handleTurn` meta→status→delta + TTFT telemetry + `debugTrace`, fallback non-stream client, abort, production gate, HTTP e2e `POST /api/ai/agent/chat/stream`)
+  - `src/features/assistant/AgentDebugTrace.tsx` (pill đóng/mở gọn)
+  - `tests/agent-stream-client.test.tsx` (3 tests: `parseSseFrame`, `api.agentChatStream` qua chunk boundary tuỳ ý + header `Authorization`/`X-Workspace-Id`, `AgentDebugTrace`)
+  - `backend/eval/results/phase3-eval.json`
+- **Files Modified:**
+  - `backend/src/modules/ai-orchestration/model-registry.ts` (`LLMStreamOptions`, `LLMChatParams`, `chatWithToolsStream` trên `GeminiLLMClient` dùng `generateContentStream` bỏ qua part `thought`, và `OpenAICompatibleLLMClient` dùng `stream: true` + SSE chunk parser gom `tool_calls`; `runWithRetryAndFallback` thêm `shouldStop` để KHÔNG retry/fallback sau khi đã phát delta hoặc bị abort)
+  - `backend/src/api/http.ts` (`initSseStream`, `writeSseEvent`)
+  - `backend/src/api/routes/ai.routes.ts` (`POST /api/ai/agent/chat/stream`; tách `parseAgentChatInput` dùng chung, `/agent/chat` giữ nguyên hành vi)
+  - `backend/src/modules/ai-orchestration/universal-agent.service.ts` (`handleTurn(user, input, llmClient?, streamOptions?)` → `onMeta`/`onStatus`/`onTextDelta`/`signal`; đo `ttftMs` ghi vào `agent_telemetry`; `debugTrace` chỉ khi `NODE_ENV !== "production" || AI_DEBUG === "true"`; client không hỗ trợ stream tự fallback `chatWithTools` + 1 delta)
+  - `src/types/domain.ts` (`AgentRouteKind`, `AgentDebugTrace`, `AgentChatResponse.debugTrace`), `src/lib/api.ts` (`api.agentChatStream`, `parseSseFrame`, `AgentChatBody`)
+  - `src/features/assistant/AssistantPanel.tsx`, `assistant-panel.css` (bubble live + status label, stream markdown theo `delta`, nút Dừng, render `AgentDebugTrace`)
+  - `tests/app.test.tsx` (file phát sinh ngoài danh sách: mock fetch của 2 test AI Drawer chuyển sang `/api/ai/agent/chat/stream` vì panel đã dùng stream)
+- **Verification Gates:**
+  - `pnpm backend:typecheck`: PASS
+  - `pnpm typecheck`: PASS
+  - `pnpm test:all`: **12/12 frontend passed** (3 files), **268/268 backend passed** (50 files passed, 1 live file skipped)
+  - `pnpm eval:agent --output=backend/eval/results/phase3-eval.json` (Tier A Offline): **80/80 (100%)**, `Telemetry: 80/80`
+  - `pnpm eval:agent:live`: **chưa chạy** (chưa được yêu cầu) → TTFT thật với Gemini chưa đo.
+- **Phase 3 KPI vs Phase 2:**
+
+| Metric | Phase 2 | Phase 3 | Target | Ghi chú |
+| :--- | :---: | :---: | :---: | :--- |
+| Offline Eval Pass Rate | 100% (80/80) | **100%** (80/80) | Không giảm | Đạt |
+| Avg Input Tokens / Turn | 4,884 | **4,884** | ≤ 5,024 | Không đổi (đạt, −51.40% vs P0) |
+| Avg Output Tokens / Turn | 92 | **92** | — | |
+| Avg Steps / Turn | 1.75 | **1.75** | Ổn định | |
+| Tool Validation Rate | 100% | **100%** | 100% | |
+| Regression (backend / frontend) | 257 / 9 | **268 / 12** | 100% PASS | +11 backend, +3 frontend tests |
+| TTFT `< 1.5s` | — | **Cơ chế đạt** (đo từ lúc nhận request tới delta/status/final đầu tiên; `status: thinking` phát ngay trước khi gọi LLM, `ttft_ms` lưu vào `agent_telemetry`). **Chưa xác nhận số liệu real-LLM** | `< 1.5s` | Cần `pnpm eval:agent:live` hoặc xem `debugTrace.ttftMs` trên dev |
+| Lệnh đơn giản hoàn tất `< 4s` | — | Chưa đo real-LLM | `< 4s` | Như trên |
+
+- **Handoff Notes cho Phase 4:**
+  - Abort dùng `res.on("close")` (không phải `req.on("close")` như plan) vì với Node ≥ 16 `req` phát `close` ngay khi body đọc xong; chỉ abort khi `!res.writableEnded`.
+  - Delta của lượt có tool-call (lời dẫn trước tool) được stream rồi bị Frontend xoá khi nhận `status` kế tiếp; `final.response.reply` luôn là nguồn chân lý.
+  - `AssistantPanel` chỉ stream cho `sendPrompt` và `submitStepper`; approve/reject/undo vẫn dùng JSON endpoints. `quickReplies` / `extractedConstraints` đã có trong SSE `final` nhưng type Frontend `AgentChatResponse` chưa khai báo — Phase 4 bổ sung khi dựng Quick-Replies.
+  - Trong lúc làm, `backend/eval/results/phase0-baseline.json` bị một tiến trình ngoài ghi đè (vào ~21:22, không phải từ phiên này); đã `git checkout` khôi phục bản gốc.

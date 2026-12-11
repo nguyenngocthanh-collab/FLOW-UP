@@ -9,11 +9,12 @@ import {
   IconSparkles,
   IconUndo,
 } from '../../components/ui/Icons';
-import { api } from '../../lib/api';
+import { api, type AgentChatBody } from '../../lib/api';
 import { messageOf, todayISO } from '../../lib/format';
 import { useI18n } from '../../lib/i18n';
 import type {
   AgentChatResponse,
+  AgentDebugTrace,
   AgentCitation,
   AgentMemoryUpdate,
   AgentPlanBlueprint,
@@ -23,6 +24,7 @@ import type {
   AgentTradeOffChoice,
   AgentUndoRecord,
 } from '../../types/domain';
+import { AgentDebugTrace as AgentDebugTracePill } from './AgentDebugTrace';
 import { AgentMarkdown } from './AgentMarkdown';
 import { AgentMemoryView } from './AgentMemoryView';
 import { AgentPlanCard } from './AgentPlanCard';
@@ -63,6 +65,7 @@ interface ChatEntry {
   citations?: AgentCitation[];
   memoryUpdates?: AgentMemoryUpdate[];
   confirmation?: AgentChatResponse['confirmation'] & { resolved?: boolean };
+  debugTrace?: AgentDebugTrace;
 }
 
 interface ActiveStepper {
@@ -99,6 +102,9 @@ export default function AssistantPanel({
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [stepper, setStepper] = useState<ActiveStepper | null>(null);
+  const [live, setLive] = useState<{ status: string; text: string } | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const liveTextRef = useRef('');
   const endRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -111,7 +117,9 @@ export default function AssistantPanel({
         textareaRef.current?.focus();
       }
     }
-  }, [isOpen, messages, stepper, busy, tab]);
+  }, [isOpen, messages, stepper, busy, tab, live]);
+
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   // Restore latest persisted session on first open if idle
   useEffect(() => {
@@ -221,6 +229,7 @@ export default function AssistantPanel({
         ...(res.citations ? { citations: res.citations } : {}),
         ...(res.memoryUpdates ? { memoryUpdates: res.memoryUpdates } : {}),
         ...(res.confirmation ? { confirmation: res.confirmation } : {}),
+        ...(res.debugTrace ? { debugTrace: res.debugTrace } : {}),
       },
     ]);
 
@@ -242,6 +251,67 @@ export default function AssistantPanel({
     }
   }
 
+  /** Streams one agent turn over SSE; returns null when the user pressed Stop. */
+  async function streamAgentTurn(body: AgentChatBody): Promise<AgentChatResponse | null> {
+    const controller = new AbortController();
+    abortRef.current = controller;
+    liveTextRef.current = '';
+    setLive({ status: t('Đang suy nghĩ…', 'Thinking…'), text: '' });
+    let finalRes: AgentChatResponse | null = null;
+    let streamError: { code: string; message: string } | null = null;
+    try {
+      await api.agentChatStream(
+        body,
+        {
+          onStatus: (s) => {
+            // A tool step starts: any text streamed so far was a preamble.
+            liveTextRef.current = '';
+            setLive({ status: s.label, text: '' });
+          },
+          onDelta: (chunk) => {
+            liveTextRef.current += chunk;
+            const text = liveTextRef.current;
+            setLive((prev) => ({ status: prev?.status ?? '', text }));
+          },
+          onFinal: (r) => {
+            finalRes = r;
+          },
+          onError: (e) => {
+            streamError = e;
+          },
+        },
+        controller.signal,
+      );
+    } catch (error) {
+      if (controller.signal.aborted) {
+        const partial = liveTextRef.current.trim();
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `a-stop-${Date.now()}`,
+            role: 'assistant',
+            text: partial
+              ? `${partial}\n\n_${t('(đã dừng)', '(stopped)')}_`
+              : t('Đã dừng.', 'Stopped.'),
+          },
+        ]);
+        return null;
+      }
+      throw error;
+    } finally {
+      abortRef.current = null;
+      liveTextRef.current = '';
+      setLive(null);
+    }
+    if (streamError) throw new Error((streamError as { message: string }).message);
+    if (!finalRes) throw new Error(t('Kết nối bị ngắt giữa chừng.', 'The connection closed unexpectedly.'));
+    return finalRes;
+  }
+
+  function stopStreaming() {
+    abortRef.current?.abort();
+  }
+
   async function sendPrompt(text: string) {
     const clean = text.trim();
     if (!clean || busy) return;
@@ -252,7 +322,7 @@ export default function AssistantPanel({
     setMessages((prev) => [...prev, { id: `u-${Date.now()}`, role: 'user', text: clean }]);
     setBusy(true);
     try {
-      const res = await api.agentChat({
+      const res = await streamAgentTurn({
         message: clean,
         sessionId,
         history: historySnapshot,
@@ -261,7 +331,7 @@ export default function AssistantPanel({
         lang,
         today: todayISO(),
       });
-      await handleAgentResponse(res);
+      if (res) await handleAgentResponse(res);
     } catch (error) {
       setMessages((prev) => [
         ...prev,
@@ -285,7 +355,7 @@ export default function AssistantPanel({
     }
     setBusy(true);
     try {
-      const res = await api.agentChat({
+      const res = await streamAgentTurn({
         message: current.originalPrompt,
         sessionId,
         history: historySnapshot,
@@ -297,7 +367,7 @@ export default function AssistantPanel({
         lang,
         today: todayISO(),
       });
-      await handleAgentResponse(res);
+      if (res) await handleAgentResponse(res);
     } catch (error) {
       setMessages((prev) => [
         ...prev,
@@ -535,6 +605,10 @@ export default function AssistantPanel({
                       />
                     )}
 
+                  {m.role === 'assistant' && m.debugTrace && (
+                    <AgentDebugTracePill trace={m.debugTrace} />
+                  )}
+
                   {m.memoryUpdates && m.memoryUpdates.length > 0 && (
                     <div className="ai-memory-badges">
                       {m.memoryUpdates.map((mu, idx) => (
@@ -728,9 +802,21 @@ export default function AssistantPanel({
               )}
 
               {busy && (
-                <div className="ai-thinking">
-                  <span className="spinner" />
-                  <span>{t('Đang phân tích & xử lý…', 'Thinking…')}</span>
+                <div className="ai-msg ai-msg--assistant ai-msg--live" aria-live="polite">
+                  {live?.text ? (
+                    <div className="ai-bubble">
+                      <AgentMarkdown text={live.text} />
+                    </div>
+                  ) : null}
+                  <div className="ai-thinking">
+                    <span className="spinner" />
+                    <span>{live?.status || t('Đang phân tích & xử lý…', 'Thinking…')}</span>
+                    {live && (
+                      <button type="button" className="ai-stop-btn" onClick={stopStreaming}>
+                        {t('Dừng', 'Stop')}
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
             </>

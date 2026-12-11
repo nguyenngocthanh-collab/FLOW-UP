@@ -1,5 +1,6 @@
 import type { Router } from "../router.ts";
-import { sendError, sendSuccess } from "../http.ts";
+import { initSseStream, sendError, sendSuccess, writeSseEvent } from "../http.ts";
+import type { AgentChatTurnInput } from "../../modules/ai-orchestration/universal-agent.service.ts";
 import type { RouteHandler } from "../types.ts";
 import type { AIOperationType, AIProposalSelection } from "../../modules/ai-orchestration/index.ts";
 import { AIOrchestrationError } from "../../modules/ai-orchestration/index.ts";
@@ -190,41 +191,73 @@ export function registerAIRoutes(router: Router): void {
 
   // --- Universal Adaptive Agent Routes ---
 
-  router.post("/api/ai/agent/chat", async (ctx) => {
-    const body = bodyObject(ctx.body);
+  const parseAgentChatInput = (rawBody: unknown): AgentChatTurnInput | null => {
+    const body = bodyObject(rawBody);
     const message = typeof body?.message === "string" ? body.message.trim() : "";
     const originalPrompt = typeof body?.originalPrompt === "string" ? body.originalPrompt.trim() : undefined;
-    if (!message && !originalPrompt) {
+    if (!message && !originalPrompt) return null;
+    const historyRaw = Array.isArray(body?.history) ? body.history : undefined;
+    const history = historyRaw
+      ? historyRaw
+          .map((h) => bodyObject(h))
+          .filter((h): h is { role: "user" | "assistant"; text: string } =>
+            Boolean(h && (h.role === "user" || h.role === "assistant") && typeof h.text === "string"),
+          )
+      : undefined;
+    const screenContext = bodyObject(body?.screenContext) as ScreenContextInput | null;
+    return {
+      message: message || originalPrompt || "",
+      sessionId: typeof body?.sessionId === "string" ? body.sessionId : undefined,
+      history,
+      originalPrompt,
+      answers: bodyObject(body?.answers) as Record<string, string> | undefined,
+      intentHint: body?.intentHint === "SCHEDULE_ADJUST" || body?.intentHint === "GOAL_PLAN" ? body.intentHint : undefined,
+      screenContext: screenContext ?? undefined,
+      timezone: typeof body?.timezone === "string" ? body.timezone : undefined,
+      today: typeof body?.today === "string" ? body.today : undefined,
+      lang: body?.lang === "en" ? "en" : "vi",
+    };
+  };
+
+  router.post("/api/ai/agent/chat", async (ctx) => {
+    const input = parseAgentChatInput(ctx.body);
+    if (!input) {
       sendError(ctx.res, 400, "AI_INVALID_REQUEST", "Message is required.", ctx.corsOrigin);
       return;
     }
     try {
-      const historyRaw = Array.isArray(body?.history) ? body.history : undefined;
-      const history = historyRaw
-        ? historyRaw
-            .map((h) => bodyObject(h))
-            .filter((h): h is { role: "user" | "assistant"; text: string } =>
-              Boolean(h && (h.role === "user" || h.role === "assistant") && typeof h.text === "string"),
-            )
-        : undefined;
-
-      const screenContext = bodyObject(body?.screenContext) as ScreenContextInput | null;
-      const result = await ctx.container.universalAgentService.handleTurn(ctx.user!, {
-        message: message || originalPrompt || "",
-        sessionId: typeof body?.sessionId === "string" ? body.sessionId : undefined,
-        history,
-        originalPrompt,
-        answers: bodyObject(body?.answers) as Record<string, string> | undefined,
-        intentHint: body?.intentHint === "SCHEDULE_ADJUST" || body?.intentHint === "GOAL_PLAN" ? body.intentHint : undefined,
-        screenContext: screenContext ?? undefined,
-        timezone: typeof body?.timezone === "string" ? body.timezone : undefined,
-        today: typeof body?.today === "string" ? body.today : undefined,
-        lang: body?.lang === "en" ? "en" : "vi",
-      });
+      const result = await ctx.container.universalAgentService.handleTurn(ctx.user!, input);
       sendSuccess(ctx.res, result, 200, ctx.corsOrigin);
     } catch (error) {
       const msg = error instanceof Error ? error.message : "Agent request failed.";
       sendError(ctx.res, 500, "AI_AGENT_ERROR", msg, ctx.corsOrigin);
+    }
+  });
+
+  router.post("/api/ai/agent/chat/stream", async (ctx) => {
+    const input = parseAgentChatInput(ctx.body);
+    if (!input) {
+      sendError(ctx.res, 400, "AI_INVALID_REQUEST", "Message is required.", ctx.corsOrigin);
+      return;
+    }
+    const abortController = new AbortController();
+    ctx.res.on("close", () => {
+      if (!ctx.res.writableEnded) abortController.abort();
+    });
+    initSseStream(ctx.res, ctx.corsOrigin);
+    try {
+      const result = await ctx.container.universalAgentService.handleTurn(ctx.user!, input, undefined, {
+        signal: abortController.signal,
+        onMeta: (data) => writeSseEvent(ctx.res, "meta", data),
+        onStatus: (data) => writeSseEvent(ctx.res, "status", data),
+        onTextDelta: (text) => writeSseEvent(ctx.res, "delta", { text }),
+      });
+      writeSseEvent(ctx.res, "final", { response: result });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "Agent request failed.";
+      writeSseEvent(ctx.res, "error", { code: "AI_AGENT_ERROR", message: msg });
+    } finally {
+      if (!ctx.res.writableEnded) ctx.res.end();
     }
   });
 

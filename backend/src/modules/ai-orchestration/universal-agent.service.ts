@@ -73,6 +73,12 @@ import {
 } from "./model-registry.ts";
 import { ThinkingMemoryService } from "./thinking-memory.service.ts";
 import { AgentTelemetryService } from "./agent-telemetry.service.ts";
+import {
+  getToolStatusLabel,
+  isAgentDebugTraceEnabled,
+  type AgentDebugTrace,
+  type AgentTurnStreamOptions,
+} from "./agent-stream.types.ts";
 
 export interface AgentChatTurnInput {
   message: string;
@@ -125,6 +131,7 @@ export interface AgentChatResponse {
   assumptions?: string[];
   quickReplies?: AgentQuickReply[];
   extractedConstraints?: ExtractedConstraints;
+  debugTrace?: AgentDebugTrace;
   citations?: GroundedCitation[];
   memoryUpdates?: Array<{
     id?: string;
@@ -284,8 +291,18 @@ export class UniversalAgentService {
     user: AuthenticatedUserContext,
     input: AgentChatTurnInput,
     llmClient?: LLMJsonClient,
+    streamOptions?: AgentTurnStreamOptions,
   ): Promise<AgentChatResponse> {
     const turnStartedAt = Date.now();
+    const isStreaming = Boolean(streamOptions);
+    let firstEventAt: number | null = null;
+    const markFirstEvent = () => {
+      if (isStreaming && firstEventAt === null) firstEventAt = Date.now();
+    };
+    const emitStatus = (step: string, label: string) => {
+      markFirstEvent();
+      streamOptions?.onStatus?.({ step, label });
+    };
     const cfg = getAgentConfig();
     const requestId = randomUUID().slice(0, 8);
     const lang: "vi" | "en" = input.lang === "en" ? "en" : "vi";
@@ -345,7 +362,33 @@ export class UniversalAgentService {
     const toolCallsLog: AgentTelemetryToolCall[] = [];
     let toolValid = true;
 
+    streamOptions?.onMeta?.({ requestId, sessionId: session.id, route: activeRoute, model: modelUsed });
+
     const finishTurn = (res: AgentChatResponse, statusOverride?: string): AgentChatResponse => {
+      markFirstEvent();
+      const ttftMs = firstEventAt === null ? null : firstEventAt - turnStartedAt;
+      const totalLatencyMs = Date.now() - turnStartedAt;
+      if (isAgentDebugTraceEnabled()) {
+        res.debugTrace = {
+          requestId,
+          route: activeRoute,
+          model: modelUsed,
+          thinkingBudget: activeThinkingBudget,
+          ttftMs,
+          totalLatencyMs,
+          inputTokens,
+          outputTokens,
+          cachedTokens,
+          stepCount,
+          escalated,
+          toolsCalled: toolCallsLog.map((t) => ({
+            name: t.name,
+            durationMs: t.durationMs,
+            cached: Boolean(t.cached),
+            ok: t.ok,
+          })),
+        };
+      }
       this.telemetryService.recordTurn({
         requestId,
         sessionId: res.sessionId ?? session.id,
@@ -355,8 +398,8 @@ export class UniversalAgentService {
         route: activeRoute,
         model: modelUsed,
         thinkingBudget: activeThinkingBudget,
-        ttftMs: null,
-        totalLatencyMs: Date.now() - turnStartedAt,
+        ttftMs,
+        totalLatencyMs,
         inputTokens,
         outputTokens,
         cachedTokens,
@@ -587,15 +630,47 @@ export class UniversalAgentService {
       stepCount++;
       const maxTurnsForCurrentRoute = getMaxTurnsForRoute(activeRoute, cfg.maxAgentTurns);
       let llmTurn;
+      if (streamOptions?.signal?.aborted) {
+        return finishTurn({
+          status: "INFO",
+          intent: "UNIVERSAL",
+          sessionId: session.id,
+          reply: vi ? "Đã dừng theo yêu cầu." : "Stopped by request.",
+        }, "ABORTED");
+      }
+      if (turn === 0) emitStatus("thinking", vi ? "Đang suy nghĩ..." : "Thinking...");
       try {
-        llmTurn = await activeClient.chatWithTools!({
+        const chatParams = {
           systemPrompt: activeSystemPrompt,
           messages: conversation,
           tools: summaryOnlyNextTurn ? [] : activeTools,
           maxOutputTokens: activeRoleSpec.maxOutputTokens,
           thinkingBudget: activeThinkingBudget,
-        });
+        };
+        if (streamOptions && typeof activeClient.chatWithToolsStream === "function") {
+          llmTurn = await activeClient.chatWithToolsStream(chatParams, {
+            signal: streamOptions.signal,
+            onTextDelta: (text) => {
+              markFirstEvent();
+              streamOptions.onTextDelta?.(text);
+            },
+          });
+        } else {
+          llmTurn = await activeClient.chatWithTools!(chatParams);
+          if (streamOptions && llmTurn.text && llmTurn.toolCalls.length === 0) {
+            markFirstEvent();
+            streamOptions.onTextDelta?.(llmTurn.text);
+          }
+        }
       } catch (err) {
+        if (streamOptions?.signal?.aborted) {
+          return finishTurn({
+            status: "INFO",
+            intent: "UNIVERSAL",
+            sessionId: session.id,
+            reply: vi ? "Đã dừng theo yêu cầu." : "Stopped by request.",
+          }, "ABORTED");
+        }
         const classified =
           err instanceof LLMProviderError
             ? err
@@ -748,6 +823,10 @@ export class UniversalAgentService {
         toolCalls: llmTurn.toolCalls,
         rawParts: llmTurn.rawParts,
       });
+
+      for (const tc of llmTurn.toolCalls) {
+        emitStatus(tc.name, getToolStatusLabel(tc.name, lang));
+      }
 
       // Auto-escalate if current non-PLANNER route calls an out-of-subset tool or a complex multi-tool batch
       // NEVER escalate EMOTIONAL_SUPPORT out of its hard mutation-free guardrail.
@@ -1296,6 +1375,7 @@ export class UniversalAgentService {
 
     // Case B: Write operations staged -> deterministic server-side evaluation
     if (stagedOps.length > 0) {
+      emitStatus("evaluating", vi ? "Đang kiểm tra xung đột lịch..." : "Checking schedule conflicts...");
       const { reality: loadedReality, capacity: loadedCap } = await ensureWorkspaceLoaded();
       const evalResult =
         preflightEval && preflightEval.opCount === stagedOps.length

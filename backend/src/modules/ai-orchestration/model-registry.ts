@@ -73,6 +73,19 @@ export interface GroundedLookupResult {
   reason?: string;
 }
 
+export interface LLMStreamOptions {
+  onTextDelta?: (text: string) => void;
+  signal?: AbortSignal;
+}
+
+export interface LLMChatParams {
+  systemPrompt: string;
+  messages: LLMConversationMessage[];
+  tools: LLMToolDeclaration[];
+  maxOutputTokens?: number;
+  thinkingBudget?: number;
+}
+
 export interface LLMJsonClient {
   readonly config: AIModelConfig;
   isConfigured(): boolean;
@@ -84,6 +97,7 @@ export interface LLMJsonClient {
     maxOutputTokens?: number;
     thinkingBudget?: number;
   }): Promise<LLMToolTurnResult>;
+  chatWithToolsStream?(params: LLMChatParams, options: LLMStreamOptions): Promise<LLMToolTurnResult>;
   groundedLookup?(query: string, lang: "vi" | "en"): Promise<GroundedLookupResult>;
 }
 
@@ -190,6 +204,11 @@ function toGeminiContents(messages: LLMConversationMessage[]): Content[] {
 
 export interface GeminiModelsLike {
   generateContent: GoogleGenAI["models"]["generateContent"];
+  generateContentStream?: GoogleGenAI["models"]["generateContentStream"];
+}
+
+function abortedError(): LLMProviderError {
+  return new LLMProviderError("AI_PROVIDER_ERROR", "AI_STREAM_ABORTED", 499);
 }
 
 export class GeminiLLMClient implements LLMJsonClient {
@@ -232,6 +251,7 @@ export class GeminiLLMClient implements LLMJsonClient {
   private async runWithRetryAndFallback<T>(
     operation: (model: string, maxTokens: number) => Promise<{ result: T; finishReason?: string }>,
     initialMaxTokens: number,
+    shouldStop?: () => boolean,
   ): Promise<T> {
     const models = [this.config.model, ...(this.config.fallbackModels ?? [])];
     const delays = this.config.retryDelaysMs ?? [...DEFAULT_RETRY_DELAYS_MS];
@@ -258,7 +278,7 @@ export class GeminiLLMClient implements LLMJsonClient {
         } catch (err) {
           const classified = classifyProviderError(err);
           lastErr = classified;
-          if (classified.code === "AI_PROVIDER_AUTH_FAILED") throw classified;
+          if (classified.code === "AI_PROVIDER_AUTH_FAILED" || shouldStop?.()) throw classified;
           if (isRetryable(classified) && attempt < maxAttempts - 1) {
             await sleep(computeRetryDelayMs(attempt, this.config.retryDelaysMs));
             continue;
@@ -394,6 +414,120 @@ export class GeminiLLMClient implements LLMJsonClient {
     }, baseTokens);
   }
 
+  async chatWithToolsStream(params: LLMChatParams, options: LLMStreamOptions): Promise<LLMToolTurnResult> {
+    if (!this.client) {
+      throw new LLMProviderError("AI_PROVIDER_UNAVAILABLE", "Chưa cấu hình GEMINI_API_KEY / AI_API_KEY.");
+    }
+    const streamFn = this.client.models.generateContentStream;
+    if (typeof streamFn !== "function") {
+      const full = await this.chatWithTools(params);
+      if (full.text && full.toolCalls.length === 0) options.onTextDelta?.(full.text);
+      return full;
+    }
+    const baseTokens = params.maxOutputTokens ?? this.config.maxOutputTokens ?? 8192;
+    const thinkingBudget = params.thinkingBudget ?? this.config.thinkingBudget;
+    const contents = toGeminiContents(params.messages);
+    const declarations: FunctionDeclaration[] = params.tools.map((t) => ({
+      name: t.name,
+      description: t.description,
+      parametersJsonSchema: t.parametersJsonSchema,
+    }));
+    const signal = options.signal;
+    let emitted = false;
+    let fatal = false;
+
+    const buildParams = (model: string, maxTokens: number, includeThinking: boolean) => ({
+      model,
+      contents,
+      config: {
+        systemInstruction: params.systemPrompt,
+        tools: declarations.length > 0 ? [{ functionDeclarations: declarations }] : undefined,
+        ...(includeThinking && typeof thinkingBudget === "number" ? { thinkingConfig: { thinkingBudget } } : {}),
+        maxOutputTokens: maxTokens,
+      },
+    });
+
+    return this.runWithRetryAndFallback<LLMToolTurnResult>(
+      async (model, maxTokens) => {
+        if (signal?.aborted) {
+          fatal = true;
+          throw abortedError();
+        }
+        const canSendThinking = typeof thinkingBudget === "number" && !modelsWithoutThinkingConfig.has(model);
+        const open = async (includeThinking: boolean) =>
+          streamFn.call(this.client!.models, buildParams(model, maxTokens, includeThinking));
+        let stream: AsyncGenerator<GenerateContentResponse>;
+        try {
+          stream = await open(canSendThinking);
+        } catch (err) {
+          if (canSendThinking && isThinkingConfigUnsupportedError(err)) {
+            modelsWithoutThinkingConfig.add(model);
+            stream = await open(false);
+          } else {
+            throw err;
+          }
+        }
+
+        const rawParts: Part[] = [];
+        const toolCalls: LLMToolCall[] = [];
+        const textChunks: string[] = [];
+        let finishReason: string | undefined;
+        let usage: GenerateContentResponse["usageMetadata"];
+        try {
+          for await (const chunk of stream) {
+            if (signal?.aborted) {
+              fatal = true;
+              throw abortedError();
+            }
+            const candidate = chunk.candidates?.[0];
+            if (candidate?.finishReason) finishReason = candidate.finishReason;
+            if (chunk.usageMetadata) usage = chunk.usageMetadata;
+            for (const p of candidate?.content?.parts ?? []) {
+              if ((p as { thought?: boolean }).thought) continue;
+              if (p.functionCall?.name) {
+                toolCalls.push({
+                  id: p.functionCall.id || `${p.functionCall.name}-${toolCalls.length}`,
+                  name: p.functionCall.name,
+                  args: (p.functionCall.args ?? {}) as Record<string, unknown>,
+                });
+                rawParts.push(p);
+              } else if (typeof p.text === "string" && p.text.length > 0) {
+                textChunks.push(p.text);
+                rawParts.push(p);
+                emitted = true;
+                options.onTextDelta?.(p.text);
+              }
+            }
+          }
+        } catch (err) {
+          if (emitted) fatal = true;
+          throw err;
+        }
+
+        if (finishReason === "MAX_TOKENS" && !emitted) {
+          return { result: { toolCalls: [], finishReason, modelUsed: model }, finishReason };
+        }
+        return {
+          finishReason: finishReason === "MAX_TOKENS" ? undefined : finishReason,
+          result: {
+            text: textChunks.join("").trim() || undefined,
+            toolCalls,
+            finishReason,
+            modelUsed: model,
+            usage: {
+              inputTokens: usage?.promptTokenCount,
+              outputTokens: usage?.candidatesTokenCount,
+              cachedTokens: usage?.cachedContentTokenCount,
+            },
+            rawParts,
+          },
+        };
+      },
+      baseTokens,
+      () => fatal || Boolean(signal?.aborted),
+    );
+  }
+
   async groundedLookup(query: string, lang: "vi" | "en"): Promise<GroundedLookupResult> {
     if (!this.client) {
       return { available: false, citations: [], reason: "NO_API_KEY" };
@@ -483,6 +617,7 @@ export class OpenAICompatibleLLMClient implements LLMJsonClient {
   private async runWithRetryAndFallback<T>(
     operation: (model: string, maxTokens: number) => Promise<{ result: T; finishReason?: string }>,
     initialMaxTokens: number,
+    shouldStop?: () => boolean,
   ): Promise<T> {
     const models = [this.config.model, ...(this.config.fallbackModels ?? [])];
     const delays = this.config.retryDelaysMs ?? [...DEFAULT_RETRY_DELAYS_MS];
@@ -506,7 +641,7 @@ export class OpenAICompatibleLLMClient implements LLMJsonClient {
         } catch (err) {
           const classified = classifyProviderError(err);
           lastErr = classified;
-          if (classified.code === "AI_PROVIDER_AUTH_FAILED" || classified.code === "AI_PROVIDER_UNAVAILABLE") {
+          if (classified.code === "AI_PROVIDER_AUTH_FAILED" || classified.code === "AI_PROVIDER_UNAVAILABLE" || shouldStop?.()) {
             throw classified;
           }
           if (isRetryable(classified) && attempt < maxAttempts - 1) {
@@ -662,6 +797,200 @@ export class OpenAICompatibleLLMClient implements LLMJsonClient {
         },
       };
     }, baseTokens);
+  }
+
+  async chatWithToolsStream(params: LLMChatParams, options: LLMStreamOptions): Promise<LLMToolTurnResult> {
+    if (!this.isConfigured()) {
+      throw new LLMProviderError("AI_PROVIDER_UNAVAILABLE", "Chưa cấu hình OpenAI-compatible provider.");
+    }
+    const messages = this.toOpenAIMessages(params);
+    const baseTokens = params.maxOutputTokens ?? this.config.maxOutputTokens ?? 8192;
+    const endpoint = `${this.config.baseUrl!.replace(/\/+$/, "")}/chat/completions`;
+    const signal = options.signal;
+    let emitted = false;
+    let fatal = false;
+
+    return this.runWithRetryAndFallback<LLMToolTurnResult>(
+      async (model, maxTokens) => {
+        if (signal?.aborted) {
+          fatal = true;
+          throw abortedError();
+        }
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), this.config.timeoutMs);
+        const onAbort = () => controller.abort();
+        signal?.addEventListener("abort", onAbort, { once: true });
+        try {
+          const res = await fetch(endpoint, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${this.config.apiKey}` },
+            body: JSON.stringify({
+              model,
+              messages,
+              ...(params.tools.length > 0
+                ? {
+                    tools: params.tools.map((t) => ({
+                      type: "function",
+                      function: { name: t.name, description: t.description, parameters: t.parametersJsonSchema },
+                    })),
+                  }
+                : {}),
+              max_tokens: maxTokens,
+              temperature: 0.3,
+              stream: true,
+              stream_options: { include_usage: true },
+            }),
+            signal: controller.signal,
+          });
+          if (!res.ok || !res.body) {
+            const err = new Error(`OPENAI_COMPAT_HTTP_${res.status}`) as Error & { status?: number };
+            err.status = res.status;
+            throw classifyProviderError(err);
+          }
+
+          const textChunks: string[] = [];
+          const toolAcc = new Map<number, { id?: string; name?: string; args: string }>();
+          let finishReason: string | undefined;
+          let usageRaw:
+            | { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } }
+            | undefined;
+
+          const handleData = (payload: string) => {
+            if (payload === "[DONE]") return;
+            let json: {
+              choices?: Array<{
+                finish_reason?: string | null;
+                delta?: {
+                  content?: string | null;
+                  tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }>;
+                };
+              }>;
+              usage?: typeof usageRaw;
+            };
+            try {
+              json = JSON.parse(payload);
+            } catch {
+              return;
+            }
+            if (json.usage) usageRaw = json.usage;
+            const choice = json.choices?.[0];
+            if (!choice) return;
+            if (choice.finish_reason) finishReason = choice.finish_reason;
+            const content = choice.delta?.content;
+            if (typeof content === "string" && content.length > 0) {
+              textChunks.push(content);
+              emitted = true;
+              options.onTextDelta?.(content);
+            }
+            for (const tc of choice.delta?.tool_calls ?? []) {
+              const idx = tc.index ?? 0;
+              const acc = toolAcc.get(idx) ?? { args: "" };
+              if (tc.id) acc.id = tc.id;
+              if (tc.function?.name) acc.name = tc.function.name;
+              if (tc.function?.arguments) acc.args += tc.function.arguments;
+              toolAcc.set(idx, acc);
+            }
+          };
+
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = "";
+          try {
+            for (;;) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              buffer += decoder.decode(value, { stream: true });
+              let nl: number;
+              while ((nl = buffer.indexOf("\n")) >= 0) {
+                const line = buffer.slice(0, nl).replace(/\r$/, "").trim();
+                buffer = buffer.slice(nl + 1);
+                if (line.startsWith("data:")) handleData(line.slice(5).trim());
+              }
+            }
+            const tail = buffer.trim();
+            if (tail.startsWith("data:")) handleData(tail.slice(5).trim());
+          } catch (err) {
+            if (signal?.aborted) {
+              fatal = true;
+              throw abortedError();
+            }
+            if (emitted) fatal = true;
+            throw err;
+          }
+
+          if (finishReason === "length" && !emitted) {
+            return { result: { toolCalls: [], finishReason, modelUsed: model }, finishReason };
+          }
+          const toolCalls: LLMToolCall[] = [...toolAcc.entries()]
+            .sort((a, b) => a[0] - b[0])
+            .filter(([, v]) => Boolean(v.name))
+            .map(([idx, v]) => {
+              let parsedArgs: Record<string, unknown> = {};
+              try {
+                parsedArgs = v.args ? (JSON.parse(v.args) as Record<string, unknown>) : {};
+              } catch {
+                parsedArgs = {};
+              }
+              return { id: v.id || `tc-${idx}`, name: v.name!, args: parsedArgs };
+            });
+          return {
+            finishReason: finishReason === "length" ? undefined : finishReason,
+            result: {
+              text: textChunks.join("").trim() || undefined,
+              toolCalls,
+              finishReason,
+              modelUsed: model,
+              usage: usageRaw
+                ? {
+                    inputTokens: usageRaw.prompt_tokens,
+                    outputTokens: usageRaw.completion_tokens,
+                    cachedTokens: usageRaw.prompt_tokens_details?.cached_tokens,
+                  }
+                : undefined,
+            },
+          };
+        } catch (err) {
+          if (signal?.aborted) {
+            fatal = true;
+            throw abortedError();
+          }
+          throw classifyProviderError(err);
+        } finally {
+          clearTimeout(timer);
+          signal?.removeEventListener("abort", onAbort);
+        }
+      },
+      baseTokens,
+      () => fatal || Boolean(signal?.aborted),
+    );
+  }
+
+  private toOpenAIMessages(params: LLMChatParams): Array<Record<string, unknown>> {
+    const messages: Array<Record<string, unknown>> = [{ role: "system", content: params.systemPrompt }];
+    for (const m of params.messages) {
+      if (m.role === "user") {
+        messages.push({ role: "user", content: m.text });
+      } else if (m.role === "assistant") {
+        messages.push({
+          role: "assistant",
+          content: m.text ?? null,
+          ...(m.toolCalls?.length
+            ? {
+                tool_calls: m.toolCalls.map((tc) => ({
+                  id: tc.id,
+                  type: "function",
+                  function: { name: tc.name, arguments: JSON.stringify(tc.args) },
+                })),
+              }
+            : {}),
+        });
+      } else if (m.role === "tool") {
+        for (const r of m.results) {
+          messages.push({ role: "tool", tool_call_id: r.id, content: JSON.stringify(r.response) });
+        }
+      }
+    }
+    return messages;
   }
 
   async groundedLookup(): Promise<GroundedLookupResult> {
