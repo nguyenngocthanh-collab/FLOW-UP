@@ -17,6 +17,7 @@ import {
 import type { AgentMentionRef } from "../../modules/ai-orchestration/context-builder.ts";
 import type { ScreenContextInput } from "../../modules/ai-orchestration/agent-system-prompt.ts";
 import type { ThinkingKind } from "../../modules/ai-orchestration/thinking-memory.types.ts";
+import type { BusyWindow } from "../../infrastructure/repositories/sqlite-agent.repository.ts";
 
 function aiStatus(code: string): number {
   if (code === "AI_UNAUTHENTICATED") return 401;
@@ -477,7 +478,13 @@ export function registerAIRoutes(router: Router): void {
 
   router.post("/api/ai/memory", async (ctx) => {
     const body = bodyObject(ctx.body);
-    if (!body || typeof body.title !== "string" || typeof body.summary !== "string") {
+    if (
+      !body ||
+      typeof body.title !== "string" ||
+      !body.title.trim() ||
+      typeof body.summary !== "string" ||
+      !body.summary.trim()
+    ) {
       sendError(ctx.res, 400, "AI_INVALID_REQUEST", "title and summary are required.", ctx.corsOrigin);
       return;
     }
@@ -505,6 +512,14 @@ export function registerAIRoutes(router: Router): void {
     const body = bodyObject(ctx.body);
     if (!body) {
       sendError(ctx.res, 400, "AI_INVALID_REQUEST", "Body is required.", ctx.corsOrigin);
+      return;
+    }
+    if (body.title !== undefined && (typeof body.title !== "string" || !body.title.trim())) {
+      sendError(ctx.res, 400, "AI_INVALID_REQUEST", "title must be a non-empty string.", ctx.corsOrigin);
+      return;
+    }
+    if (body.summary !== undefined && (typeof body.summary !== "string" || !body.summary.trim())) {
+      sendError(ctx.res, 400, "AI_INVALID_REQUEST", "summary must be a non-empty string.", ctx.corsOrigin);
       return;
     }
     try {
@@ -594,5 +609,189 @@ export function registerAIRoutes(router: Router): void {
       persist: true,
     });
     sendSuccess(ctx.res, snapshot, 200, ctx.corsOrigin);
+  });
+
+  router.patch("/api/ai/capacity", async (ctx) => {
+    if (!ctx.user?.workspaceId) {
+      sendError(ctx.res, 400, "AI_INVALID_REQUEST", "Workspace header is required.", ctx.corsOrigin);
+      return;
+    }
+    const body = bodyObject(ctx.body);
+    if (!body) {
+      sendError(ctx.res, 400, "AI_INVALID_REQUEST", "Body is required.", ctx.corsOrigin);
+      return;
+    }
+
+    const patch: {
+      baseDailyCapacityMinutes?: number;
+      workStartHour?: number;
+      workEndHour?: number;
+      maxContinuousMinutes?: number;
+      bufferMinutes?: number;
+      busyWindows?: BusyWindow[];
+    } = {};
+
+    if (body.baseDailyCapacityMinutes !== undefined) {
+      if (
+        typeof body.baseDailyCapacityMinutes !== "number" ||
+        !Number.isFinite(body.baseDailyCapacityMinutes) ||
+        body.baseDailyCapacityMinutes < 60 ||
+        body.baseDailyCapacityMinutes > 720
+      ) {
+        sendError(ctx.res, 400, "AI_INVALID_REQUEST", "baseDailyCapacityMinutes must be between 60 and 720.", ctx.corsOrigin);
+        return;
+      }
+      patch.baseDailyCapacityMinutes = Math.round(body.baseDailyCapacityMinutes);
+    }
+
+    if (body.workStartHour !== undefined) {
+      if (
+        typeof body.workStartHour !== "number" ||
+        !Number.isFinite(body.workStartHour) ||
+        body.workStartHour < 5 ||
+        body.workStartHour > 14
+      ) {
+        sendError(ctx.res, 400, "AI_INVALID_REQUEST", "workStartHour must be between 5 and 14.", ctx.corsOrigin);
+        return;
+      }
+      patch.workStartHour = Math.round(body.workStartHour);
+    }
+
+    if (body.workEndHour !== undefined) {
+      if (
+        typeof body.workEndHour !== "number" ||
+        !Number.isFinite(body.workEndHour) ||
+        body.workEndHour < 14 ||
+        body.workEndHour > 23
+      ) {
+        sendError(ctx.res, 400, "AI_INVALID_REQUEST", "workEndHour must be between 14 and 23.", ctx.corsOrigin);
+        return;
+      }
+      patch.workEndHour = Math.round(body.workEndHour);
+    }
+
+    if (body.maxContinuousMinutes !== undefined) {
+      if (
+        typeof body.maxContinuousMinutes !== "number" ||
+        !Number.isFinite(body.maxContinuousMinutes) ||
+        body.maxContinuousMinutes < 30 ||
+        body.maxContinuousMinutes > 180
+      ) {
+        sendError(ctx.res, 400, "AI_INVALID_REQUEST", "maxContinuousMinutes must be between 30 and 180.", ctx.corsOrigin);
+        return;
+      }
+      patch.maxContinuousMinutes = Math.round(body.maxContinuousMinutes);
+    }
+
+    if (body.bufferMinutes !== undefined) {
+      if (
+        typeof body.bufferMinutes !== "number" ||
+        !Number.isFinite(body.bufferMinutes) ||
+        body.bufferMinutes < 5 ||
+        body.bufferMinutes > 45
+      ) {
+        sendError(ctx.res, 400, "AI_INVALID_REQUEST", "bufferMinutes must be between 5 and 45.", ctx.corsOrigin);
+        return;
+      }
+      patch.bufferMinutes = Math.round(body.bufferMinutes);
+    }
+
+    if (body.busyWindows !== undefined) {
+      if (!Array.isArray(body.busyWindows) || body.busyWindows.length > 20) {
+        sendError(ctx.res, 400, "AI_INVALID_REQUEST", "busyWindows must be an array of at most 20 windows.", ctx.corsOrigin);
+        return;
+      }
+      const parsedWindows: BusyWindow[] = [];
+      for (const rawWin of body.busyWindows) {
+        const w = bodyObject(rawWin);
+        if (
+          !w ||
+          !Array.isArray(w.daysOfWeek) ||
+          w.daysOfWeek.length === 0 ||
+          typeof w.startMinute !== "number" ||
+          !Number.isFinite(w.startMinute) ||
+          typeof w.endMinute !== "number" ||
+          !Number.isFinite(w.endMinute)
+        ) {
+          sendError(ctx.res, 400, "AI_INVALID_REQUEST", "Each busyWindow requires daysOfWeek, startMinute, and endMinute.", ctx.corsOrigin);
+          return;
+        }
+        const days = w.daysOfWeek.filter(
+          (d): d is number => typeof d === "number" && Number.isInteger(d) && d >= 0 && d <= 6,
+        );
+        const startMinute = Math.trunc(w.startMinute);
+        const endMinute = Math.trunc(w.endMinute);
+        if (days.length === 0 || startMinute < 0 || endMinute > 1440 || startMinute >= endMinute) {
+          sendError(ctx.res, 400, "AI_INVALID_REQUEST", "Invalid busyWindow day or minute range.", ctx.corsOrigin);
+          return;
+        }
+        parsedWindows.push({
+          daysOfWeek: [...new Set(days)],
+          startMinute,
+          endMinute,
+          label: typeof w.label === "string" ? w.label.trim().slice(0, 80) : "",
+        });
+      }
+      patch.busyWindows = parsedWindows;
+    }
+
+    try {
+      ctx.container.adaptiveCapacityEngine.updateProfileConstraints(
+        ctx.user.userId,
+        ctx.user.workspaceId,
+        patch,
+      );
+    } catch (error) {
+      sendError(ctx.res, 400, "AI_INVALID_REQUEST", error instanceof Error ? error.message : "Invalid capacity constraints.", ctx.corsOrigin);
+      return;
+    }
+
+    ctx.container.proactiveBriefingService.clearCache(ctx.user.workspaceId);
+    const actionsRes = await ctx.container.actionService.listActions(ctx.user, {});
+    const milestonesRes = await ctx.container.milestoneService.listMilestonesByWorkspace(ctx.user);
+    const snapshot = await ctx.container.adaptiveCapacityEngine.calibrate({
+      userId: ctx.user.userId,
+      workspaceId: ctx.user.workspaceId,
+      actions: actionsRes.success ? actionsRes.data : [],
+      milestones: milestonesRes.success ? milestonesRes.data : [],
+      lang: body.lang === "en" ? "en" : "vi",
+      persist: true,
+    });
+    sendSuccess(ctx.res, snapshot, 200, ctx.corsOrigin);
+  });
+
+  // --- Proactive Briefing Route ---
+
+  router.get("/api/ai/proactive/briefing", async (ctx) => {
+    if (!ctx.user?.workspaceId) {
+      sendError(ctx.res, 400, "AI_INVALID_REQUEST", "Workspace header is required.", ctx.corsOrigin);
+      return;
+    }
+    const lang = ctx.query.get("lang") === "en" ? "en" : "vi";
+    const timezone = ctx.query.get("timezone") ?? undefined;
+    const todayParam = ctx.query.get("today");
+    const today = todayParam && /^\d{4}-\d{2}-\d{2}$/.test(todayParam) ? todayParam : undefined;
+    const hourParam = ctx.query.get("hour");
+    let localHour: number | undefined;
+    if (hourParam !== null && hourParam !== "") {
+      const parsed = Number(hourParam);
+      if (!Number.isInteger(parsed) || parsed < 0 || parsed > 23) {
+        sendError(ctx.res, 400, "AI_INVALID_REQUEST", "hour must be an integer between 0 and 23.", ctx.corsOrigin);
+        return;
+      }
+      localHour = parsed;
+    }
+
+    try {
+      const briefing = await ctx.container.proactiveBriefingService.getBriefing(ctx.user, {
+        lang,
+        timezone,
+        today,
+        localHour,
+      });
+      sendSuccess(ctx.res, briefing, 200, ctx.corsOrigin);
+    } catch (error) {
+      sendError(ctx.res, 500, "AI_PROACTIVE_ERROR", error instanceof Error ? error.message : "Failed to generate briefing.", ctx.corsOrigin);
+    }
   });
 }

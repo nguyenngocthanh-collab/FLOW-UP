@@ -1136,3 +1136,134 @@
 .ai-receipt--pending {
   opacity: 0.78;
 }
+
+/* Phase 5: Editable Durable Memory & Capacity Editor */
+.ai-memory-error {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--accent-warm);
+  background: var(--accent-warm-soft, rgba(234, 88, 12, 0.12));
+  color: var(--accent-warm);
+  font-size: 12px;
+}
+
+.ai-capacity-card__meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+}
+
+.ai-busy-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.ai-busy-pill {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-secondary);
+}
+
+.ai-memory-list__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.ai-memory-form {
+  display: grid;
+  gap: 7px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.ai-memory-form input,
+.ai-memory-form select,
+.ai-memory-form textarea {
+  width: 100%;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  padding: 6px 8px;
+  background: var(--surface-subtle);
+  color: var(--ink);
+  font-size: 12px;
+  font-family: inherit;
+}
+
+.ai-memory-form__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: end;
+}
+
+.ai-memory-form__row label {
+  flex: 1 1 90px;
+  display: grid;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.ai-memory-form__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.ai-busy-editor {
+  display: grid;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--line);
+}
+
+.ai-busy-editor__title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.ai-busy-editor__item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+}
+
+.ai-busy-editor__days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ai-day-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--ink-secondary);
+}
+
+.ai-day-check input {
+  width: auto;
+}
+
+.ai-chip.is-primary {
+  border-color: var(--green);
+  background: var(--green-soft);
+  color: var(--green);
+  font-weight: 600;
+}

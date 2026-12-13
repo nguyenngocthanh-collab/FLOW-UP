@@ -51,7 +51,7 @@ Bất kỳ phiên AI chat mới nào được giao triển khai theo tài liệu
 | **Phase 2** | Controlled Loop, SSOT `simulate_changes`, Deterministic Planners & Hard Inputs | Phase 1 `[x]` | `[x] Done (2026-12-11)` | Độ thông minh (≥90% không xung đột) | `pnpm test:all` + `pnpm eval:agent` (+ live) |
 | **Phase 3** | End-to-End SSE Streaming, Step Status & Dev Debug Trace | Phase 1 `[x]` *(khuyến nghị sau Phase 2)* | `[x] Done (2026-12-11)` | Tốc độ cảm nhận (TTFT < 1.5s) | `pnpm test:all` + streaming tests |
 | **Phase 4** | Structured UX (`@mention`, Partial Approval, Reject-with-Reason, Quick-Replies, Optimistic Sync) | Phase 2 `[x]` & Phase 3 `[x]` | `[x] Done (2026-12-11)` | Độ chính xác (≥95% mention) + UX | `pnpm test:all` + UI tests |
-| **Phase 5** | Rolling Summary, Editable Durable Memory, Duration Calibration & Proactive Assistant | Phase 0–4 `[x]` | `[ ] Pending` | Bền vững dài hạn + Cá nhân hóa | `pnpm test:all` + `pnpm eval:agent` (+ live) |
+| **Phase 5** | Rolling Summary, Editable Durable Memory, Duration Calibration & Proactive Assistant | Phase 0–4 `[x]` | `[x] Done (2026-12-11)` | Bền vững dài hạn + Cá nhân hóa | `pnpm test:all` + `pnpm eval:agent` (+ live) |
 
 ---
 
@@ -705,3 +705,42 @@ Tôi duyệt triển khai **Phase X**. Yêu cầu bắt buộc:
 - **Handoff Notes cho Phase 5:**
   - `AssistantPanel` đã nhận `quickReplies`, `mentions` và xử lý `mutatedScopes` qua `onDataMutated`; `AgentMemoryView.tsx` hiện vẫn ở bản chỉ xem/xác nhận/xóa để Phase 5 mở rộng thành Editable Durable Memory + Capacity Editor + Proactive Banner + Rolling Summary.
   - `approveProposal` trên route HTTP đã bỏ hoàn toàn việc đọc `body.operations`; chỉ giữ `input.operations` bị vô hiệu hóa (`void`) trong signature nội bộ của `UniversalAgentService.approveProposal` để tương thích test bảo mật BUG-5 trong `model-registry.test.ts`.
+
+### Phase 5 Completed (2026-12-11) — Rolling Summary, Editable Durable Memory, Duration Calibration & Proactive Assistant
+- **Files Created:**
+  - `backend/src/modules/ai-orchestration/session-summarizer.service.ts` (`RECENT_HISTORY_WINDOW = 6`, `SUMMARIZE_UNSUMMARIZED_THRESHOLD = 6`, `buildDeterministicRollingSummary`, `buildBoundedHistoryMessages`, `SessionSummarizerService` chạy async nền không chặn turn chính với vai trò `summarizer`, `thinkingBudget: 0`, `tools: []`, fallback deterministic nếu provider lỗi)
+  - `backend/src/modules/ai-orchestration/proactive-briefing.service.ts` (`ProactiveBriefingService` kiểm tra trigger deterministic trước: `MORNING_BRIEFING` 06–11h, `EVENING_WRAPUP` 18–23h, `OVERLOAD_WARNING`, `OVERDUE_ALERT` ≥3, `REVISIT_DUE`; cache theo `(userId:workspaceId, stateFingerprint)` TTL 6h; chỉ gọi role `proactive` khi có trigger và cache miss)
+  - `backend/tests/ai-orchestration/proactive-and-summary.test.ts` (4 integration/unit tests: Rolling Summary async 0ms latency & 25+ lượt `≤ 1,500` tokens + error resilience; Duration Calibration median `[0.75, 1.80]` ≥3 mẫu 30 ngày + `schedule-engine.ts` + `analyze_workload`; Editable Memory + `PATCH /api/ai/capacity` validation & persistence; Proactive triggers + `stateFingerprint` caching/invalidation + `GET /api/ai/proactive/briefing`)
+  - `src/features/assistant/ProactiveBanner.tsx` (hiển thị briefing chủ động trên Today Focus, 2–3 nút mở `AssistantPanel` kèm seed prompt, nút ẩn trong ngày lưu theo workspace + ngày)
+  - `tests/phase5-memory-proactive.test.tsx` *(file test phát sinh ngoài danh sách nhằm kiểm chứng UI Phase 5)* (2 tests: `AgentMemoryView` hiển thị `durationCalibrationFactor` + thêm/sửa memory + chỉnh capacity & `busyWindows`; `ProactiveBanner` mở AI với seed prompt + ẩn trong ngày)
+  - `backend/eval/results/phase5-eval.json` (kết quả offline eval Phase 5; giữ nguyên `phase0-baseline.json`)
+- **Files Modified:**
+  - `backend/src/infrastructure/repositories/sqlite-agent.repository.ts` (mở rộng `WorkingMemoryState` với `rollingSummary` / `rollingSummaryUpdatedAt` / `summarizedUpToMessageId` / `summarizedMessageCount`, `CapacityCalibrationMeta` với `durationCalibrationFactor` / `durationSampleCount`, tie-breaker `rowid` trong `listMessages`, thêm `listAllMessages` & `updateRollingSummary` an toàn không ghi đè `recentEntities`)
+  - `backend/src/modules/ai-orchestration/universal-agent.service.ts` (dùng `buildBoundedHistoryMessages` với `rollingSummary` + 6 tin gần nhất; kích hoạt `sessionSummarizer.scheduleIfNeeded` ở cuối `finishTurn`; truyền `durationCalibrationFactor` vào `analyze_workload`)
+  - `backend/src/modules/planning/execution-signals.service.ts` (thêm `computeDurationCalibration` median 30 ngày kẹp `[0.75, 1.80]` với `sampleCount >= 3`; mở rộng `SignalBehavioralSummary`)
+  - `backend/src/modules/planning/adaptive-capacity.ts` (thêm `durationCalibrationFactor`, `durationSampleCount` vào `CalibratedCapacitySnapshot` & `calibrationMeta`; thêm `updateProfileConstraints` phục vụ chỉnh sửa sức chứa cơ sở, giờ làm việc, và `busyWindows`)
+  - `backend/src/modules/planning/schedule-engine.ts` (thêm `applyDurationCalibration`, dùng `durationCalibrationFactor` cho ước tính tải chưa xếp lịch `dueUnscheduledMinutes` & `proposedSchedules` trong `simulateScheduleAndWorkload`)
+  - `backend/src/application/container.ts` *(file phát sinh hỗ trợ DI)* (khởi tạo `proactiveBriefingService` trong `ApplicationContainer`)
+  - `backend/src/api/routes/ai.routes.ts` (siết validation không rỗng trên `POST /api/ai/memory` và `PATCH /api/ai/memory/:id`; thêm `PATCH /api/ai/capacity` và `GET /api/ai/proactive/briefing`)
+  - `src/types/domain.ts`, `src/lib/api.ts` *(cập nhật type & client hỗ trợ)* (`BusyWindowDTO`, `ProactiveBriefingDTO`, `CapacityProfileDTO` mở rộng, `api.updateCapacity`, `api.getProactiveBriefing`, mở rộng `api.updateMemory`)
+  - `src/features/assistant/AgentMemoryView.tsx`, `src/features/assistant/assistant-panel.css` (hiển thị hệ số thời lượng + `busyWindows`, form thêm/sửa Durable Memory, editor sức chứa cơ sở + giờ làm + `busyWindows`)
+  - `src/features/dashboard/DashboardHome.tsx`, `src/features/dashboard/dashboard-home.css` (gắn `<ProactiveBanner onOpenAI={onOpenAI} />` trên màn Today Focus)
+- **Verification Gates:**
+  - `pnpm backend:typecheck`: PASS
+  - `pnpm typecheck`: PASS
+  - `pnpm test:all`: **19/19 frontend passed** (5 files), **275/275 backend unit/integration passed** (52 files passed, 1 live file skipped)
+  - `pnpm eval:agent -- --output=backend/eval/results/phase5-eval.json` (Tier A Offline): **80/80 (100%)** trong **3,856ms** (`<10s`), `Telemetry: 80/80`
+  - `pnpm eval:agent:live`: **chưa chạy** (chưa được yêu cầu)
+- **Phase 5 KPI Comparison vs Phase 0–4:**
+
+| Metric | Phase 0 Baseline | Phase 4 | Phase 5 | Target | Ghi chú |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| Offline Eval Pass Rate | 100% (80/80) | 100% (80/80) | **100%** (80/80) | Không giảm | Đạt |
+| Avg Input Tokens / Turn | 10,049 | 4,884 | **4,886** | ↓ ≥ 50% (`≤ 5,024`) | **−51.38%** so với Phase 0 (đạt) |
+| Avg Output Tokens / Turn | 98 | 92 | **92** | — | |
+| Avg Steps / Turn | 2.01 | 1.75 | **1.75** | Ổn định | |
+| Tool Validation Rate | 100% | 100% | **100%** | 100% | |
+| Regression (backend / frontend) | 233 / 9 | 271 / 17 | **275 / 19** | 100% PASS | +4 backend, +2 frontend tests |
+| Long-Session History Token Cap (25+ turns) | Unbounded (20 msgs) | Unbounded (20 msgs) | **≤ 1,500 tokens + 0ms latency** | `≤ 1,500` tokens, 0ms latency | Verified trong `proactive-and-summary.test.ts` (26 lượt) |
+| Duration Calibration (30d median) | — | Chưa có | **Median `[0.75, 1.80]`, ≥3 mẫu** | Áp dụng vào `schedule-engine` | Verified qua SQLite `action_executions` + `analyze_workload` |
+| Proactive Assistant Caching | — | Chưa có | **Trigger deterministic + cache `stateFingerprint`** | Không spam, cache hit 0 LLM call | Verified qua `ProactiveBriefingService` + `ProactiveBanner` |

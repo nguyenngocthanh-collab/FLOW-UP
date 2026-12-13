@@ -18,6 +18,7 @@ import type {
   Project,
   Schedule,
 } from '../../types/domain';
+import { ProactiveBanner } from '../assistant/ProactiveBanner';
 import './dashboard-home.css';
 
 interface DashboardHomeProps {
@@ -351,6 +352,8 @@ export function DashboardHome({
           </Button>
         </div>
       </section>
+
+      <ProactiveBanner onOpenAI={onOpenAI} />
 
       <form className="today-quick-capture" onSubmit={(e) => void handleQuickAdd(e)}>
         <input

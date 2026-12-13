@@ -11,6 +11,7 @@ import type {
   AIFeasibility,
   AIProposal,
   ApproveProposalRequest,
+  BusyWindowDTO,
   CapacityProfileDTO,
   DailyPlan,
   Execution,
@@ -21,6 +22,7 @@ import type {
   MeasurementRecord,
   Milestone,
   MutatedScope,
+  ProactiveBriefingDTO,
   ProgressSummary,
   Project,
   ProjectStatus,
@@ -50,6 +52,7 @@ export type {
   AIProposalItem,
   ApproveProposalPlanFilter,
   ApproveProposalRequest,
+  BusyWindowDTO,
   CapacityProfileDTO,
   DailyPlan,
   Execution,
@@ -60,6 +63,7 @@ export type {
   MeasurementRecord,
   Milestone,
   MutatedScope,
+  ProactiveBriefingDTO,
   ProgressSummary,
   Project,
   ProjectStatus,
@@ -616,14 +620,45 @@ export const api = {
   }) => post<ThinkingRecordDTO>('/api/ai/memory', body),
   confirmMemory: (id: string) =>
     post<ThinkingRecordDTO>(`/api/ai/memory/${encodeURIComponent(id)}/confirm`),
-  updateMemory: (id: string, patch: { title?: string; summary?: string }) =>
+  updateMemory: (
+    id: string,
+    patch: {
+      title?: string;
+      summary?: string;
+      revisitConditions?: string[];
+      revisitAfterDate?: string | null;
+    },
+  ) =>
     request<ThinkingRecordDTO>(`/api/ai/memory/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch }),
   deleteMemory: (id: string) =>
     del<{ deleted: boolean }>(`/api/ai/memory/${encodeURIComponent(id)}`),
   getCapacity: (lang: 'vi' | 'en' = 'vi') =>
     get<CapacityProfileDTO>(`/api/ai/capacity?lang=${lang}`),
+  updateCapacity: (body: {
+    baseDailyCapacityMinutes?: number;
+    workStartHour?: number;
+    workEndHour?: number;
+    maxContinuousMinutes?: number;
+    bufferMinutes?: number;
+    busyWindows?: BusyWindowDTO[];
+    lang?: 'vi' | 'en';
+  }) => patch<CapacityProfileDTO>('/api/ai/capacity', body),
   submitCapacityFeedback: (body: { sentiment: 'OVERLOADED' | 'BALANCED' | 'UNDERLOADED'; note?: string; lang?: 'vi' | 'en' }) =>
     post<CapacityProfileDTO>('/api/ai/capacity/feedback', body),
+  getProactiveBriefing: (params?: {
+    lang?: 'vi' | 'en';
+    timezone?: string;
+    today?: string;
+    hour?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.lang) qs.set('lang', params.lang);
+    if (params?.timezone) qs.set('timezone', params.timezone);
+    if (params?.today) qs.set('today', params.today);
+    if (typeof params?.hour === 'number') qs.set('hour', String(params.hour));
+    const query = qs.toString();
+    return get<ProactiveBriefingDTO>(`/api/ai/proactive/briefing${query ? `?${query}` : ''}`);
+  },
 
   // Planning
   createDailyPlan: (date: string) =>

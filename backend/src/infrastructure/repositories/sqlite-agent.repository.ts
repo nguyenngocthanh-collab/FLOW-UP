@@ -8,6 +8,10 @@ export interface WorkingMemoryState {
   lastCreatedActionId?: string;
   lastCreatedScheduleId?: string;
   recentEntities: Array<{ type: string; id: string; title: string; updatedAt: string }>;
+  rollingSummary?: string;
+  rollingSummaryUpdatedAt?: string;
+  summarizedUpToMessageId?: string;
+  summarizedMessageCount?: number;
 }
 
 export interface AgentSessionRow {
@@ -116,6 +120,8 @@ export interface CapacityCalibrationMeta {
   fatigueSignal?: "NONE" | "MILD" | "HIGH";
   reasons?: string[];
   manualAdjustmentMinutes?: number;
+  durationCalibrationFactor?: number;
+  durationSampleCount?: number;
 }
 
 export interface UserCapacityProfile {
@@ -298,6 +304,34 @@ export class SqliteAgentRepository {
       .run(nextTitle, JSON.stringify(nextWm), now, sessionId, userId, workspaceId);
   }
 
+  updateRollingSummary(
+    userId: string,
+    workspaceId: string,
+    sessionId: string,
+    patch: {
+      rollingSummary: string;
+      summarizedUpToMessageId: string;
+      summarizedMessageCount: number;
+    },
+  ): void {
+    const now = new Date().toISOString();
+    const current = this.getSession(userId, workspaceId, sessionId);
+    if (!current) return;
+    const nextWm: WorkingMemoryState = {
+      ...current.workingMemory,
+      rollingSummary: patch.rollingSummary,
+      rollingSummaryUpdatedAt: now,
+      summarizedUpToMessageId: patch.summarizedUpToMessageId,
+      summarizedMessageCount: patch.summarizedMessageCount,
+    };
+    this.connection.db
+      .prepare(
+        `UPDATE agent_sessions SET working_memory_json = ?, updated_at = ?
+         WHERE id = ? AND user_id = ? AND workspace_id = ?`,
+      )
+      .run(JSON.stringify(nextWm), now, sessionId, userId, workspaceId);
+  }
+
   appendMessage(
     sessionId: string,
     role: "user" | "assistant" | "system",
@@ -324,10 +358,35 @@ export class SqliteAgentRepository {
       .prepare(
         `SELECT id, session_id, role, content_text, payload_json, created_at
          FROM (
-           SELECT id, session_id, role, content_text, payload_json, created_at
+           SELECT id, session_id, role, content_text, payload_json, created_at, rowid AS _rid
            FROM agent_messages WHERE session_id = ?
-           ORDER BY created_at DESC LIMIT ?
-         ) ORDER BY created_at ASC`,
+           ORDER BY created_at DESC, rowid DESC LIMIT ?
+         ) ORDER BY created_at ASC, _rid ASC`,
+      )
+      .all(sessionId, limit) as Array<{
+      id: string;
+      session_id: string;
+      role: "user" | "assistant" | "system";
+      content_text: string;
+      payload_json: string | null;
+      created_at: string;
+    }>;
+    return rows.map((r) => ({
+      id: r.id,
+      sessionId: r.session_id,
+      role: r.role,
+      contentText: r.content_text,
+      payload: parseJsonSafe<unknown>(r.payload_json, null),
+      createdAt: r.created_at,
+    }));
+  }
+
+  listAllMessages(sessionId: string, limit = 200): AgentMessageRow[] {
+    const rows = this.connection.db
+      .prepare(
+        `SELECT id, session_id, role, content_text, payload_json, created_at
+         FROM agent_messages WHERE session_id = ?
+         ORDER BY created_at ASC, rowid ASC LIMIT ?`,
       )
       .all(sessionId, limit) as Array<{
       id: string;

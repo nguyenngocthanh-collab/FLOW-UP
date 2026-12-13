@@ -412,6 +412,13 @@ export interface ThinkingRecordDTO {
   updatedAt: string;
 }
 
+export interface BusyWindowDTO {
+  daysOfWeek: number[];
+  startMinute: number;
+  endMinute: number;
+  label: string;
+}
+
 export interface CapacityProfileDTO {
   dailyCapacityMinutes: number;
   baselineMinutes: number;
@@ -419,8 +426,38 @@ export interface CapacityProfileDTO {
   workEndHour: number;
   maxContinuousMinutes: number;
   bufferMinutes: number;
+  busyWindows?: BusyWindowDTO[];
   fatigueSignal: 'NONE' | 'MILD' | 'HIGH';
+  durationCalibrationFactor?: number;
+  durationSampleCount?: number;
   calibrationReasons: string[];
+}
+
+export type ProactiveTriggerKind =
+  | 'MORNING_BRIEFING'
+  | 'EVENING_WRAPUP'
+  | 'OVERLOAD_WARNING'
+  | 'OVERDUE_ALERT'
+  | 'REVISIT_DUE';
+
+export interface ProactiveBriefingActionDTO {
+  id: string;
+  label: string;
+  prompt: string;
+}
+
+export interface ProactiveBriefingDTO {
+  hasBriefing: boolean;
+  stateFingerprint: string;
+  cached: boolean;
+  generatedAt: string;
+  triggers: ProactiveTriggerKind[];
+  tone: 'info' | 'warning';
+  title: string;
+  message: string;
+  highlights: string[];
+  actions: ProactiveBriefingActionDTO[];
+  revisitRecordIds?: string[];
 }
 
 export type AgentRouteKind =

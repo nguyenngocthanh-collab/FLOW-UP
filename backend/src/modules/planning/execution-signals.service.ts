@@ -15,10 +15,34 @@ export interface SignalBehavioralSummary {
   completedLateCount: number;
   completionRatio: number | null;
   avgDurationRatio: number | null; // actual / estimated (>1 means tasks take longer than estimated)
+  durationCalibrationFactor: number; // median of 30d actual/estimated clamped [0.75, 1.80] when sampleCount >= 3
+  durationSampleCount: number;
   milestoneCompletedCount: number;
   milestoneMissedCount: number;
   recentFeedback: Array<{ sentiment: "OVERLOADED" | "BALANCED" | "UNDERLOADED"; note?: string; createdAt: string }>;
   signals: ExecutionSignal[];
+}
+
+export function computeDurationCalibration(ratios: number[]): {
+  factor: number;
+  sampleCount: number;
+  active: boolean;
+} {
+  const valid = ratios.filter((r) => typeof r === "number" && Number.isFinite(r) && r > 0);
+  const sampleCount = valid.length;
+  if (sampleCount < 3) {
+    return { factor: 1, sampleCount, active: false };
+  }
+  const sorted = [...valid].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  const median =
+    sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  const clamped = Math.max(0.75, Math.min(1.8, median));
+  return {
+    factor: Number(clamped.toFixed(2)),
+    sampleCount,
+    active: true,
+  };
 }
 
 export class ExecutionSignalsService {
@@ -122,14 +146,28 @@ export class ExecutionSignalsService {
     milestoneMissedCount = Math.max(milestoneMissedCount, slippedMilestones);
 
     let avgDurationRatio: number | null = null;
+    let durationCalibrationFactor = 1;
+    let durationSampleCount = 0;
     if (this.actionRepo) {
       const execs = await this.actionRepo.listRecentExecutions(workspaceId, sinceIso);
-      const ratios = execs
+      const windowRatios = execs
         .filter((e) => e.actualDurationMinutes && e.estimatedDurationMinutes && e.estimatedDurationMinutes > 0)
         .map((e) => e.actualDurationMinutes! / e.estimatedDurationMinutes!);
-      if (ratios.length >= 2) {
-        avgDurationRatio = Number((ratios.reduce((s, r) => s + r, 0) / ratios.length).toFixed(2));
+      if (windowRatios.length >= 2) {
+        avgDurationRatio = Number((windowRatios.reduce((s, r) => s + r, 0) / windowRatios.length).toFixed(2));
       }
+
+      const since30dIso = new Date(now.getTime() - 30 * 86400000).toISOString();
+      const execs30d =
+        windowDays === 30
+          ? execs
+          : await this.actionRepo.listRecentExecutions(workspaceId, since30dIso);
+      const ratios30d = execs30d
+        .filter((e) => e.actualDurationMinutes && e.estimatedDurationMinutes && e.estimatedDurationMinutes > 0)
+        .map((e) => e.actualDurationMinutes! / e.estimatedDurationMinutes!);
+      const cal = computeDurationCalibration(ratios30d);
+      durationCalibrationFactor = cal.factor;
+      durationSampleCount = cal.sampleCount;
     }
 
     return {
@@ -140,6 +178,8 @@ export class ExecutionSignalsService {
       completedLateCount,
       completionRatio,
       avgDurationRatio,
+      durationCalibrationFactor,
+      durationSampleCount,
       milestoneCompletedCount,
       milestoneMissedCount,
       recentFeedback,

@@ -28,6 +28,8 @@ export interface CalibratedCapacitySnapshot {
   bufferMinutes: number;
   busyWindows: BusyWindow[];
   fatigueSignal: "NONE" | "MILD" | "HIGH";
+  durationCalibrationFactor: number;
+  durationSampleCount: number;
   calibrationReasons: string[];
   signalSummary: SignalBehavioralSummary;
 }
@@ -98,6 +100,60 @@ export class AdaptiveCapacityEngine {
         baseDailyCapacityMinutes: HUMAN_BASELINE_CAPACITY.dailyCapacityMinutes,
         fatigueSignal: "NONE",
         reasons: [],
+      },
+    });
+  }
+
+  updateProfileConstraints(
+    userId: string,
+    workspaceId: string,
+    patch: {
+      baseDailyCapacityMinutes?: number;
+      workStartHour?: number;
+      workEndHour?: number;
+      maxContinuousMinutes?: number;
+      bufferMinutes?: number;
+      busyWindows?: BusyWindow[];
+    },
+  ): UserCapacityProfile {
+    const profile = this.getOrInitProfile(userId, workspaceId);
+    const nextBase =
+      typeof patch.baseDailyCapacityMinutes === "number" && Number.isFinite(patch.baseDailyCapacityMinutes)
+        ? clamp(patch.baseDailyCapacityMinutes, 60, 720)
+        : (profile.calibrationMeta.baseDailyCapacityMinutes ?? HUMAN_BASELINE_CAPACITY.dailyCapacityMinutes);
+    const nextStart =
+      typeof patch.workStartHour === "number" && Number.isFinite(patch.workStartHour)
+        ? clamp(patch.workStartHour, 5, 14)
+        : profile.workStartHour;
+    const rawEnd =
+      typeof patch.workEndHour === "number" && Number.isFinite(patch.workEndHour)
+        ? clamp(patch.workEndHour, 14, 23)
+        : profile.workEndHour;
+    if (rawEnd <= nextStart) {
+      throw new Error("workEndHour must be greater than workStartHour.");
+    }
+    const nextMaxCont =
+      typeof patch.maxContinuousMinutes === "number" && Number.isFinite(patch.maxContinuousMinutes)
+        ? clamp(patch.maxContinuousMinutes, 30, 180)
+        : profile.maxContinuousMinutes;
+    const nextBuffer =
+      typeof patch.bufferMinutes === "number" && Number.isFinite(patch.bufferMinutes)
+        ? clamp(patch.bufferMinutes, 5, 45)
+        : profile.bufferMinutes;
+    const nextBusyWindows = patch.busyWindows !== undefined ? patch.busyWindows : profile.busyWindows;
+
+    return this.agentRepo.upsertCapacityProfile({
+      userId,
+      workspaceId,
+      dailyCapacityMinutes: nextBase,
+      workStartHour: nextStart,
+      workEndHour: rawEnd,
+      maxContinuousMinutes: nextMaxCont,
+      bufferMinutes: nextBuffer,
+      busyWindows: nextBusyWindows,
+      calibrationMeta: {
+        ...profile.calibrationMeta,
+        baseDailyCapacityMinutes: nextBase,
       },
     });
   }
@@ -224,6 +280,16 @@ export class AdaptiveCapacityEngine {
       );
     }
 
+    const durationCalibrationFactor = signalSummary.durationCalibrationFactor;
+    const durationSampleCount = signalSummary.durationSampleCount;
+    if (durationSampleCount >= 3 && Math.abs(durationCalibrationFactor - 1) >= 0.05) {
+      reasons.push(
+        vi
+          ? `Hiệu chỉnh thời lượng 30 ngày (${durationSampleCount} mẫu): hệ số ${durationCalibrationFactor}x so với ước tính.`
+          : `30-day duration calibration (${durationSampleCount} samples): ${durationCalibrationFactor}x vs estimated duration.`,
+      );
+    }
+
     if (reasons.length === 0) {
       reasons.push(
         vi
@@ -247,6 +313,8 @@ export class AdaptiveCapacityEngine {
           baseDailyCapacityMinutes,
           lastCalibratedAt: (params.now ?? new Date()).toISOString(),
           fatigueSignal,
+          durationCalibrationFactor,
+          durationSampleCount,
           reasons,
         },
       });
@@ -261,6 +329,8 @@ export class AdaptiveCapacityEngine {
       bufferMinutes: profile.bufferMinutes,
       busyWindows,
       fatigueSignal,
+      durationCalibrationFactor,
+      durationSampleCount,
       calibrationReasons: reasons,
       signalSummary,
     };

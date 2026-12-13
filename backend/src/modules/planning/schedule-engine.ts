@@ -19,6 +19,7 @@ export interface ScheduleEngineSettings {
   workEndHour: number;
   maxContinuousMinutes: number;
   bufferMinutes: number;
+  durationCalibrationFactor?: number;
   horizonDays?: number;
   timeZone?: string;
   now?: Date;
@@ -123,6 +124,7 @@ export interface ScheduleSimulationResult {
     workEndHour: number;
     maxContinuousMinutes: number;
     bufferMinutes: number;
+    durationCalibrationFactor: number;
   };
   dailyLoads: DailyLoadMetrics[];
   burnoutScore: number;
@@ -146,6 +148,22 @@ const PRIORITY_WEIGHT: Record<string, number> = {
 
 function clamp(n: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+export function applyDurationCalibration(
+  estimatedMinutes: number | null | undefined,
+  factor?: number,
+  fallbackMinutes = 45,
+): number {
+  const base =
+    typeof estimatedMinutes === "number" && Number.isFinite(estimatedMinutes) && estimatedMinutes > 0
+      ? estimatedMinutes
+      : fallbackMinutes;
+  const safeFactor =
+    typeof factor === "number" && Number.isFinite(factor)
+      ? Math.max(0.75, Math.min(1.8, factor))
+      : 1;
+  return Math.max(15, Math.round(base * safeFactor));
 }
 
 function computeLongestStreak(intervals: Array<{ start: number; end: number }>): number {
@@ -191,12 +209,19 @@ export function simulateScheduleAndWorkload(
   const vi = lang === "vi";
   const horizonCount = clamp(rawSettings.horizonDays ?? 7, 3, 28);
 
+  const rawDurationFactor = rawSettings.durationCalibrationFactor;
+  const durationCalibrationFactor =
+    typeof rawDurationFactor === "number" && Number.isFinite(rawDurationFactor)
+      ? Number(Math.max(0.75, Math.min(1.8, rawDurationFactor)).toFixed(2))
+      : 1;
+
   const settings = {
     dailyCapacityMinutes: clamp(rawSettings.dailyCapacityMinutes ?? 360, 60, 720),
     workStartHour: clamp(rawSettings.workStartHour ?? 8, 5, 14),
     workEndHour: clamp(rawSettings.workEndHour ?? 21, 14, 23),
     maxContinuousMinutes: clamp(rawSettings.maxContinuousMinutes ?? 90, 30, 180),
     bufferMinutes: clamp(rawSettings.bufferMinutes ?? 15, 5, 45),
+    durationCalibrationFactor,
   };
 
   // Clone actions & apply hypothetical due-date shifts or synthetic new actions
@@ -469,7 +494,7 @@ export function simulateScheduleAndWorkload(
     const scheduledMinutes = intervals.reduce((sum, iv) => sum + (iv.end - iv.start), 0);
     const dueUnscheduledMinutes = openActions
       .filter((a) => !scheduledActionIds.has(a.id) && (a.dueDate === date || a.scheduledDate === date))
-      .reduce((sum, a) => sum + (a.estimatedDurationMinutes ?? 45), 0);
+      .reduce((sum, a) => sum + applyDurationCalibration(a.estimatedDurationMinutes, durationCalibrationFactor, 45), 0);
     const totalLoadMinutes = scheduledMinutes + dueUnscheduledMinutes;
     const loadRatio = Number((totalLoadMinutes / settings.dailyCapacityMinutes).toFixed(2));
     const longestStreakMinutes = computeLongestStreak(intervals);
@@ -625,7 +650,13 @@ export function simulateScheduleAndWorkload(
 
   const proposedSchedules: ProposedScheduleSlot[] = [];
   for (const action of rankedUnscheduled.slice(0, 12)) {
-    const duration = Math.max(20, Math.min(settings.maxContinuousMinutes, action.estimatedDurationMinutes ?? 45));
+    const duration = Math.max(
+      20,
+      Math.min(
+        settings.maxContinuousMinutes,
+        applyDurationCalibration(action.estimatedDurationMinutes, durationCalibrationFactor, 45),
+      ),
+    );
     const isUrgent =
       action.priority === "URGENT" || action.priority === "HIGH" || (action.dueDate !== null && action.dueDate <= today);
     const preferredStartDate =

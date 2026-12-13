@@ -79,6 +79,11 @@ import {
 import { ThinkingMemoryService } from "./thinking-memory.service.ts";
 import { AgentTelemetryService } from "./agent-telemetry.service.ts";
 import {
+  RECENT_HISTORY_WINDOW,
+  SessionSummarizerService,
+  buildBoundedHistoryMessages,
+} from "./session-summarizer.service.ts";
+import {
   getToolStatusLabel,
   isAgentDebugTraceEnabled,
   type AgentDebugTrace,
@@ -283,6 +288,7 @@ export class UniversalAgentService {
   private readonly memoryService: ThinkingMemoryService;
   private readonly telemetryService: AgentTelemetryService;
   private readonly modelRegistry = new AgentModelRegistry();
+  private readonly sessionSummarizer: SessionSummarizerService;
 
   constructor(
     private readonly container: ApplicationContainer,
@@ -293,6 +299,15 @@ export class UniversalAgentService {
     this.capacityEngine = new AdaptiveCapacityEngine(agentRepo, signalsService);
     this.memoryService = new ThinkingMemoryService(agentRepo);
     this.telemetryService = new AgentTelemetryService(agentRepo);
+    this.sessionSummarizer = new SessionSummarizerService(agentRepo, this.modelRegistry);
+  }
+
+  setSummarizerClient(client?: LLMJsonClient): void {
+    this.sessionSummarizer.setClient(client);
+  }
+
+  async flushPendingSummaries(sessionId?: string): Promise<void> {
+    await this.sessionSummarizer.flushPending(sessionId);
   }
 
   async handleTurn(
@@ -421,6 +436,19 @@ export class UniversalAgentService {
         escalated,
         status: statusOverride ?? res.status,
       });
+      if (
+        statusOverride !== "EMPTY_INPUT" &&
+        statusOverride !== "RATE_LIMITED" &&
+        statusOverride !== "UNCONFIGURED"
+      ) {
+        this.sessionSummarizer.scheduleIfNeeded({
+          userId: user.userId,
+          workspaceId: user.workspaceId!,
+          sessionId: res.sessionId ?? session.id,
+          lang,
+          allowRealNetwork: !llmClient,
+        });
+      }
       return res;
     };
 
@@ -456,24 +484,19 @@ export class UniversalAgentService {
       }, "UNCONFIGURED");
     }
 
-    // Load conversation history (lightweight SQLite read)
-    const dbHistory = this.agentRepo.listMessages(session.id, cfg.maxHistoryMessages);
-    const mergedHistory: LLMConversationMessage[] = [];
-    if (dbHistory.length > 0) {
-      for (const m of dbHistory) {
-        if (m.role === "user" || m.role === "assistant") {
-          mergedHistory.push({ role: m.role, text: m.contentText });
-        } else if (m.role === "system" && m.contentText.trim()) {
-          mergedHistory.push({ role: "user", text: `[System] ${m.contentText.trim()}` });
-        }
-      }
-    } else if (Array.isArray(input.history)) {
-      for (const h of input.history.slice(-cfg.maxHistoryMessages)) {
-        if ((h.role === "user" || h.role === "assistant") && h.text?.trim()) {
-          mergedHistory.push({ role: h.role, text: h.text.trim() });
-        }
-      }
-    }
+    // Load conversation history (rollingSummary + 6 most recent messages)
+    const dbHistory = this.agentRepo.listMessages(session.id, RECENT_HISTORY_WINDOW);
+    const rawRecent =
+      dbHistory.length > 0
+        ? dbHistory.map((m) => ({ role: m.role, text: m.contentText }))
+        : Array.isArray(input.history)
+          ? input.history.map((h) => ({ role: h.role, text: h.text }))
+          : [];
+    const mergedHistory: LLMConversationMessage[] = buildBoundedHistoryMessages({
+      rollingSummary: session.workingMemory.rollingSummary,
+      recentMessages: rawRecent,
+      lang,
+    });
 
     // Count consecutive ask rounds in current session
     let askRoundsInSession = 0;
@@ -1887,6 +1910,7 @@ export class UniversalAgentService {
           maxContinuousMinutes: ctx.capacity.maxContinuousMinutes,
           bufferMinutes: ctx.capacity.bufferMinutes,
           busyWindows: ctx.capacity.busyWindows,
+          durationCalibrationFactor: ctx.capacity.durationCalibrationFactor,
           horizonDays,
           timeZone: ctx.timeZone,
           lang: ctx.lang,
@@ -1898,6 +1922,8 @@ export class UniversalAgentService {
         today: sim.today,
         timeZone: sim.timeZone,
         calibratedDailyCapacityMinutes: ctx.capacity.dailyCapacityMinutes,
+        durationCalibrationFactor: ctx.capacity.durationCalibrationFactor,
+        durationSampleCount: ctx.capacity.durationSampleCount,
         fatigueSignal: ctx.capacity.fatigueSignal,
         burnoutScore: sim.burnoutScore,
         burnoutLevel: sim.burnoutLevel,

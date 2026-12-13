@@ -17,6 +17,7 @@ import { ExecutionSignalsService } from "../modules/planning/execution-signals.s
 import { AdaptiveCapacityEngine } from "../modules/planning/adaptive-capacity.ts";
 import { ThinkingMemoryService } from "../modules/ai-orchestration/thinking-memory.service.ts";
 import { UniversalAgentService } from "../modules/ai-orchestration/universal-agent.service.ts";
+import { ProactiveBriefingService } from "../modules/ai-orchestration/proactive-briefing.service.ts";
 
 import {
   SqliteWorkspaceRepository,
@@ -107,6 +108,7 @@ export interface ApplicationContainer {
   adaptiveCapacityEngine: AdaptiveCapacityEngine;
   thinkingMemoryService: ThinkingMemoryService;
   universalAgentService: UniversalAgentService;
+  proactiveBriefingService: ProactiveBriefingService;
   repositories: {
     workspace: SqliteWorkspaceRepository;
     goal: SqliteGoalRepository;
@@ -759,6 +761,7 @@ export function createApplicationContainer(
     adaptiveCapacityEngine,
     thinkingMemoryService,
     universalAgentService: null as unknown as UniversalAgentService,
+    proactiveBriefingService: null as unknown as ProactiveBriefingService,
     repositories: {
       workspace: workspaceRepo,
       goal: goalRepo,
@@ -773,5 +776,6 @@ export function createApplicationContainer(
     executionSignalsService,
     agentUsageLimiter,
   );
+  container.proactiveBriefingService = new ProactiveBriefingService(container);
   return container;
 }
